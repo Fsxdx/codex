@@ -171,6 +171,7 @@ pub(crate) struct InputQueue {
     activity_tx: watch::Sender<InputQueueActivity>,
     controller: Option<(ThreadId, Arc<dyn AgentControl>, watch::Receiver<bool>)>,
     mailbox_pending_mails: Mutex<VecDeque<PendingMailboxCommunication>>,
+    command_results: Mutex<Vec<TurnInput>>,
     pub(super) pending_work_wake: Notify,
 }
 
@@ -199,6 +200,7 @@ impl InputQueue {
             activity_tx,
             controller: None,
             mailbox_pending_mails: Mutex::new(VecDeque::new()),
+            command_results: Mutex::new(Vec::new()),
             pending_work_wake: Notify::new(),
         }
     }
@@ -315,8 +317,31 @@ impl InputQueue {
             .collect()
     }
 
+    /// Deliver as standalone tool output, never as user instructions or agent mail.
+    pub(crate) async fn enqueue_command_result(&self, result: String) {
+        let item = ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: None,
+            name: Some("exec_command".to_string()),
+            namespace: None,
+            output: codex_protocol::models::FunctionCallOutputPayload::from_text(result),
+            internal_chat_message_metadata_passthrough: None,
+        };
+        self.command_results
+            .lock()
+            .await
+            .push(TurnInput::FunctionCallOutput(item.into()));
+        self.notify_mailbox();
+        self.pending_work_wake.notify_one();
+    }
+
+    pub(crate) async fn has_command_results(&self) -> bool {
+        !self.command_results.lock().await.is_empty()
+    }
+
     pub(crate) async fn has_pending_mailbox_items(&self) -> bool {
-        !self.mailbox_pending_mails.lock().await.is_empty()
+        self.has_command_results().await
+            || !self.mailbox_pending_mails.lock().await.is_empty()
             || self
                 .controller
                 .as_ref()
@@ -413,13 +438,15 @@ impl InputQueue {
         let mut pending_mails = self.mailbox_pending_mails.lock().await;
         self.read_mailbox(&mut pending_mails);
         let start_options = Self::trigger_turn_options(&pending_mails).unwrap_or_default();
-        let items = pending_mails
+        let mut items: Vec<_> = pending_mails
             .drain(..)
             .flat_map(|mail| {
                 std::iter::once(TurnInput::InterAgentCommunication(mail.communication))
                     .chain(mail.injected_after.into_iter().map(TurnInput::ResponseItem))
             })
             .collect();
+        drop(pending_mails);
+        items.append(&mut *self.command_results.lock().await);
         (items, start_options)
     }
 

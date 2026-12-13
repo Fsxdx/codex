@@ -1967,6 +1967,55 @@ impl UnifiedExecProcessManager {
         })
     }
 
+    pub(crate) async fn watch_background_exit(
+        &self,
+        session: &Arc<crate::session::session::Session>,
+        id: i32,
+        call_id: &str,
+    ) {
+        let Ok(terminal) = self.resolve_terminal(id).await else {
+            return;
+        };
+        if terminal.call_id != call_id {
+            return;
+        }
+        let session = Arc::downgrade(session);
+        self.background_watches.spawn(async move {
+            let process = terminal.process;
+            process.exit_published.notified().await;
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            let manager = &session.services.unified_exec_manager;
+            // Do not wake for a killed, evicted, or already collected terminal.
+            if process.termination_requested.load(Ordering::Acquire)
+                || manager.startup_publications.is_closed()
+                || session.is_interrupted()
+                || !manager
+                    .process_store
+                    .lock()
+                    .await
+                    .processes
+                    .get(&id)
+                    .is_some_and(|entry| Arc::ptr_eq(&entry.process, &process))
+            {
+                return;
+            }
+            let bytes = process
+                .output_handles()
+                .output_buffer
+                .lock()
+                .await
+                .transcript
+                .to_bytes_with_omission_marker();
+            let tail = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(4096)..]);
+            let code = process.exit_code().unwrap_or(-1);
+            let result =
+                format!("Background session {id} exited with code {code}. Output tail:\n{tail}");
+            session.input_queue.enqueue_command_result(result).await;
+        });
+    }
+
     pub(crate) async fn list_processes(&self) -> Vec<BackgroundTerminalInfo> {
         let store = self.process_store.lock().await;
         let mut entries = store

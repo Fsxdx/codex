@@ -212,8 +212,19 @@ impl ExecCommandHandler {
             call_id.to_string(),
         );
         let turn_environment = selected_executor(&environments, &step_context.environments)?;
-        let parsed =
+        let mut parsed =
             ParsedExecCommand::parse(&arguments, &session, &step_context, turn_environment)?;
+        let background = parsed.args.run_in_background;
+        if background {
+            if matches!(self.lifetime, ExecCommandLifetime::OneShot)
+                || step_context.turn.session_source.is_non_root_agent()
+            {
+                return Err(FunctionCallError::RespondToModel(
+                    "Background notifications require an interactive root session.".to_string(),
+                ));
+            }
+            parsed.args.yield_time_ms = crate::unified_exec::MIN_YIELD_TIME_MS;
+        }
         maybe_emit_implicit_skill_invocation(
             &session,
             &step_context,
@@ -307,6 +318,12 @@ impl ExecCommandHandler {
         };
         match result {
             Ok(response) => {
+                // A command that finished inline already returned its only result.
+                if background && let Some(id) = response.process_id {
+                    manager
+                        .watch_background_exit(&session, id, &context.call_id)
+                        .await;
+                }
                 let tags = [shell_snapshot_mode_tag(&session)];
                 step_context.session_telemetry.counter(
                     EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,
@@ -372,6 +389,7 @@ fn one_shot_exec_command_spec(spec: ToolSpec) -> ToolSpec {
     let properties = spec.parameters.properties.get_or_insert_default();
     properties.remove("tty");
     properties.remove("yield_time_ms");
+    properties.remove("run_in_background");
     properties.insert(
         "timeout_ms".to_string(),
         JsonSchema::number(Some(

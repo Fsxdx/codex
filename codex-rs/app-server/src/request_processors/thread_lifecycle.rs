@@ -686,7 +686,8 @@ async fn start_listener(
                     if unloading_state.due_policy().is_none() {
                         continue;
                     }
-                    if matches!(conversation.agent_status().await, AgentStatus::Running) {
+                    if conversation.has_background_watches().await
+                        || matches!(conversation.agent_status().await, AgentStatus::Running) {
                         unloading_state.note_thread_activity_observed();
                         continue;
                     }

@@ -40,6 +40,12 @@ pub(super) fn create_exec_command_tool(
     };
     let mut properties = BTreeMap::from([
         (
+            "run_in_background".to_string(),
+            JsonSchema::boolean(Some(
+                "For a finite watcher or long job, return early and deliver its exit code and output tail to this chat automatically. You may finish the turn without polling. Runs only while this server session is alive. Defaults to false.".to_string(),
+            )),
+        ),
+        (
             "cmd".to_string(),
             JsonSchema::string(Some("Shell command to execute.".to_string())),
         ),

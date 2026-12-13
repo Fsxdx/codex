@@ -68,6 +68,8 @@ pub(crate) fn terminal_session_for_input(
 pub(crate) struct ExecCommandArgs {
     pub(crate) cmd: String,
     #[serde(default)]
+    run_in_background: bool,
+    #[serde(default)]
     shell: Option<String>,
     #[serde(default)]
     login: Option<bool>,
