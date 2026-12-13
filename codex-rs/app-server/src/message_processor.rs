@@ -55,6 +55,7 @@ use crate::request_processors::thread_list_state::ThreadListState;
 use crate::request_serialization::QueuedInitializedRequest;
 use crate::request_serialization::RequestSerializationQueueKey;
 use crate::request_serialization::RequestSerializationQueues;
+use crate::request_serialization::ThreadLoad;
 use crate::skills_watcher::SkillsWatcher;
 use crate::startup_warnings::StartupWarnings;
 use crate::thread_state::ConnectionCapabilities;
@@ -1128,6 +1129,30 @@ impl MessageProcessor {
             _ => None,
         };
         let serialization_scope = codex_request.serialization_scope();
+        let thread_load = match &codex_request {
+            ClientRequest::ThreadRead { params, .. } if !params.include_turns => {
+                ThreadLoad::Metadata
+            }
+            ClientRequest::ThreadResume { params, .. }
+                if !params.exclude_turns && params.path.is_none() && params.history.is_none() =>
+            {
+                ThreadLoad::Full(Arc::new(params.clone()), session.disconnect.clone())
+            }
+            _ => ThreadLoad::Other,
+        };
+        let queued_at = std::time::Instant::now();
+        match &codex_request {
+            ClientRequest::ThreadResume { params, .. } => tracing::debug!(
+                thread_id = %params.thread_id, exclude_turns = params.exclude_turns,
+                first_page = params.initial_turns_page.is_some(),
+                page_size = ?params.initial_turns_page.as_ref().and_then(|page| page.limit),
+                "thread load entering queue"),
+            ClientRequest::ThreadRead { params, .. } => tracing::debug!(
+                thread_id = %params.thread_id, include_turns = params.include_turns, "thread load entering queue"),
+            ClientRequest::ThreadTurnsList { params, .. } => tracing::debug!(
+                thread_id = %params.thread_id, page_size = ?params.limit, "thread load entering queue"),
+            _ => {}
+        }
         let error_request_id = connection_request_id.clone();
         let rpc_gate = Arc::clone(&session.rpc_gate);
         let processor = Arc::clone(self);
@@ -1135,6 +1160,19 @@ impl MessageProcessor {
         let request = QueuedInitializedRequest::new(
             rpc_gate,
             async move {
+                if matches!(
+                    &codex_request,
+                    ClientRequest::ThreadRead { .. }
+                        | ClientRequest::ThreadResume { .. }
+                        | ClientRequest::ThreadTurnsList { .. }
+                ) {
+                    let queue_ms = queued_at.elapsed().as_millis() as u64;
+                    if queue_ms >= 5000 {
+                        tracing::warn!(queue_ms, "thread load delayed in request queue");
+                    } else {
+                        tracing::debug!(queue_ms, "thread load left request queue");
+                    }
+                }
                 let _turn_admission = turn_admission;
                 // Runtime changes already admitted before drain finish normally. Turn work
                 // still waiting in serialization must observe the newly closed gate.
@@ -1167,6 +1205,8 @@ impl MessageProcessor {
         );
 
         if let Some(scope) = serialization_scope {
+            let mut request = request;
+            request.thread_load = thread_load;
             let (key, access) = RequestSerializationQueueKey::from_scope(connection_id, scope);
             self.request_serialization_queues
                 .enqueue(key, access, request)

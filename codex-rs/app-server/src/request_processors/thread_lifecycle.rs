@@ -1304,6 +1304,7 @@ async fn handle_pending_thread_resume_request(
     }
 
     let history_head = if let Some(thread_store) = pending.resume_cursor_store.as_ref() {
+        tracing::debug!(thread_id = %conversation_id, "reading resume history head");
         match super::thread_processor::ThreadRequestProcessor::read_history_head(
             thread_store.as_ref(),
             conversation_id,
@@ -1320,6 +1321,7 @@ async fn handle_pending_thread_resume_request(
         ThreadHistoryHead::default()
     };
 
+    tracing::debug!(thread_id = %conversation_id, "resume cursors ready");
     let config_snapshot = pending.config_snapshot;
     let sandbox = config_snapshot.sandbox_policy().into();
     let cwd = match thread_cwd_for_api(config_snapshot.cwd()) {
