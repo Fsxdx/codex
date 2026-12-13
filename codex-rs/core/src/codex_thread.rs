@@ -1208,6 +1208,17 @@ impl CodexThread {
         matches!(*self.io.agent_status.borrow(), AgentStatus::Shutdown)
     }
 
+    /// Keep a detached root loaded until its requested completion has been consumed.
+    pub async fn has_background_watches(&self) -> bool {
+        !self
+            .session
+            .services
+            .unified_exec_manager
+            .background_watches
+            .is_empty()
+            || self.session.input_queue.has_command_results().await
+    }
+
     pub async fn list_background_terminals(&self) -> Vec<BackgroundTerminalInfo> {
         self.session.list_background_terminals().await
     }

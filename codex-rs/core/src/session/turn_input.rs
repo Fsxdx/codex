@@ -964,6 +964,8 @@ impl Session {
         if !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
             && !self.should_wake_on_agent_messages().await
+            && !(self.input_queue.has_command_results().await
+                && self.permits_automatic_wake().await)
         {
             return None;
         }
@@ -1030,9 +1032,10 @@ impl Session {
             return None;
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items().await;
+        let has_results = self.input_queue.has_command_results().await;
         let state = self.state.lock().await;
         let configuration = &state.session_configuration;
-        if (self.enabled(Feature::WakeOnAgentMessages)
+        if ((self.enabled(Feature::WakeOnAgentMessages) || has_results)
             && !has_trigger_turn
             && !self.has_outstanding_durable_sleep()
             && !TurnStartKind::Automatic
@@ -1049,7 +1052,11 @@ impl Session {
     }
 
     pub(crate) async fn should_wake_on_agent_messages(&self) -> bool {
-        if !self.features.enabled(Feature::WakeOnAgentMessages) || self.is_interrupted() {
+        self.features.enabled(Feature::WakeOnAgentMessages) && self.permits_automatic_wake().await
+    }
+
+    async fn permits_automatic_wake(&self) -> bool {
+        if self.is_interrupted() {
             return false;
         }
 

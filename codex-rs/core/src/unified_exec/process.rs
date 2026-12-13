@@ -99,6 +99,8 @@ pub(crate) struct UnifiedExecProcess {
     output_tx: broadcast::Sender<Vec<u8>>,
     output: OutputHandles,
     output_drained: Arc<Notify>,
+    /// Retains a permit if exit publication wins the race against the first yield.
+    pub(super) exit_published: Notify,
     interaction_lock: Arc<Mutex<()>>,
     state_tx: watch::Sender<ProcessState>,
     state_rx: watch::Receiver<ProcessState>,
@@ -145,6 +147,7 @@ impl UnifiedExecProcess {
             output_tx,
             output,
             output_drained,
+            exit_published: Notify::new(),
             interaction_lock: Arc::new(Mutex::new(())),
             state_tx,
             state_rx,
