@@ -74,9 +74,70 @@ pub(crate) struct RequestContext {
     pub(crate) cancellation: tokio_util::sync::CancellationToken,
     cancellation_scope: RequestCancellationScope,
     is_process_request: bool,
+    load_probe: Option<Arc<LoadProbe>>,
     span: Span,
     parent_trace: Option<W3cTraceContext>,
     _diagnostics_guard: Arc<GaugeGuard>,
+}
+
+/// Observe deferred responses past the handler return without blocking the writer.
+/// Correlate via the existing RPC span. Never retain the request or the conversation.
+struct LoadProbe {
+    started: std::time::Instant,
+    warning: tokio::task::JoinHandle<()>,
+}
+
+impl LoadProbe {
+    fn start(span: Span) -> Arc<Self> {
+        let started = std::time::Instant::now();
+        let warning = tokio::spawn(
+            async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                warn!("thread load still waiting for a response");
+            }
+            .instrument(span),
+        );
+        Arc::new(Self { started, warning })
+    }
+
+    fn observe_write(&self, span: Span, kind: &'static str) -> oneshot::Sender<()> {
+        self.warning.abort();
+        let started = self.started;
+        let (tx, mut rx) = oneshot::channel();
+        tokio::spawn(
+            async move {
+                tracing::debug!(
+                    kind,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "thread load response ready"
+                );
+                let result = tokio::select! {
+                    result = &mut rx => result,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                        warn!(kind, "thread load waiting for transport write");
+                        rx.await
+                    }
+                };
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if result.is_err() {
+                    warn!(
+                        kind,
+                        elapsed_ms, "thread load transport write not confirmed"
+                    );
+                } else {
+                    tracing::debug!(kind, elapsed_ms, "thread load transport write confirmed");
+                }
+            }
+            .instrument(span),
+        );
+        tx
+    }
+}
+
+impl Drop for LoadProbe {
+    fn drop(&mut self) {
+        self.warning.abort();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,8 +156,19 @@ impl RequestContext {
         span: Span,
         parent_trace: Option<W3cTraceContext>,
     ) -> Self {
+        let load_probe = matches!(
+            method,
+            "thread/read" | "thread/resume" | "thread/turns/list"
+        )
+        .then(|| {
+            tokio::runtime::Handle::try_current()
+                .ok()
+                .map(|_| LoadProbe::start(span.clone()))
+        })
+        .flatten();
         Self {
             request_id,
+            load_probe,
             cancellation: tokio_util::sync::CancellationToken::new(),
             is_process_request: matches!(
                 method,
@@ -1166,6 +1238,15 @@ impl OutgoingMessageSender {
         let (written_tx, written_rx) = (!sender.same_channel(&self.sender))
             .then(oneshot::channel)
             .unzip();
+        let written_tx = written_tx.or_else(|| {
+            let context = request_context.as_ref()?;
+            Some(
+                context
+                    .load_probe
+                    .as_ref()?
+                    .observe_write(context.span(), message_kind),
+            )
+        });
         let send_fut = sender.send(OutgoingEnvelope::ToConnection {
             connection_id,
             message,

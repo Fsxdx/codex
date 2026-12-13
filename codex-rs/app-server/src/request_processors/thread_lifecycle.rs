@@ -1268,6 +1268,7 @@ async fn handle_pending_thread_resume_request(
     let (turns_backwards_cursor, items_backwards_cursor) = if let Some(thread_store) =
         pending.resume_cursor_store.as_ref()
     {
+        tracing::debug!(thread_id = %conversation_id, "reading resume cursors");
         match super::thread_processor::ThreadRequestProcessor::paginated_resume_backwards_cursors(
             thread_store.as_ref(),
             conversation_id,
@@ -1284,6 +1285,7 @@ async fn handle_pending_thread_resume_request(
         (None, None)
     };
 
+    tracing::debug!(thread_id = %conversation_id, "resume cursors ready");
     let config_snapshot = pending.config_snapshot;
     let sandbox = config_snapshot.sandbox_policy().into();
     let cwd = match thread_cwd_for_api(config_snapshot.cwd()) {

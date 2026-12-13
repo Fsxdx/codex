@@ -6,12 +6,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use codex_app_server_protocol::ClientRequestSerializationScope;
+use codex_app_server_protocol::ThreadResumeParams;
 use codex_diagnostics::Gauge;
 use codex_diagnostics::GaugeGuard;
 use futures::stream::FuturesUnordered;
 use futures::stream::StreamExt;
 use tokio::sync::Mutex;
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::connection_rpc_gate::ConnectionRpcGate;
@@ -109,7 +111,73 @@ impl RequestSerializationQueueKey {
     }
 }
 
+#[derive(Default)]
+pub(crate) enum ThreadLoad {
+    #[default]
+    Other,
+    Metadata,
+    Full(Arc<ThreadResumeParams>, CancellationToken),
+}
+
+struct ResumeQueue {
+    queues: RequestSerializationQueues,
+    key: RequestSerializationQueueKey,
+    changed: Arc<Notify>,
+    params: Arc<ThreadResumeParams>,
+    disconnect: CancellationToken,
+}
+
+tokio::task_local! {
+    static RESUME_QUEUE: ResumeQueue;
+}
+
+/// Only open this window during a warm resume's read-only hydration phase.
+/// Metadata can pass identical re-attachments, never an intervening mutation.
+/// Join admitted reads before continuing with listener subscription and delivery.
+pub(crate) async fn hydrate_running_thread<T>(load: impl Future<Output = T>) -> Option<T> {
+    let Ok((queues, key, changed, params, disconnect)) = RESUME_QUEUE.try_with(|q| {
+        (
+            q.queues.clone(),
+            q.key.clone(),
+            q.changed.clone(),
+            q.params.clone(),
+            q.disconnect.clone(),
+        )
+    }) else {
+        return Some(load.await);
+    };
+    let mut reads = FuturesUnordered::new();
+    tokio::pin!(load);
+    changed.notify_one();
+    let result = loop {
+        tokio::select! {
+            biased;
+            () = disconnect.cancelled() => break None,
+            result = &mut load => break Some(result),
+            Some(()) = reads.next(), if !reads.is_empty() => {},
+            () = changed.notified() => {
+                let mut queues = queues.inner.lock().await;
+                let Some(queue) = queues.get_mut(&key) else { continue };
+                let mut i = 0;
+                while let Some(next) = queue.requests.get(i) {
+                    match &next.request.thread_load {
+                        ThreadLoad::Full(other, _) if other == &params => i += 1,
+                        ThreadLoad::Metadata => {
+                            let Some(read) = queue.requests.remove(i) else { break };
+                            reads.push(read.request.run());
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+    };
+    while reads.next().await.is_some() {}
+    result
+}
+
 pub(crate) struct QueuedInitializedRequest {
+    pub(crate) thread_load: ThreadLoad,
     gate: Option<Arc<ConnectionRpcGate>>,
     future: BoxFutureUnit,
 }
@@ -120,6 +188,7 @@ impl QueuedInitializedRequest {
         future: impl Future<Output = ()> + Send + 'static,
     ) -> Self {
         Self {
+            thread_load: ThreadLoad::Other,
             gate: Some(gate),
             future: Box::pin(future),
         }
@@ -127,13 +196,14 @@ impl QueuedInitializedRequest {
 
     fn new_background(future: impl Future<Output = ()> + Send + 'static) -> Self {
         Self {
+            thread_load: ThreadLoad::Other,
             gate: None,
             future: Box::pin(future),
         }
     }
 
     pub(crate) async fn run(self) {
-        let Self { gate, future } = self;
+        let Self { gate, future, .. } = self;
         match gate {
             Some(gate) => gate.run(future).await,
             None => future.await,
@@ -262,7 +332,18 @@ impl RequestSerializationQueues {
 
             if requests[0].access == RequestSerializationAccess::Exclusive {
                 for request in requests {
-                    request.request.run().await;
+                    if let ThreadLoad::Full(params, disconnect) = &request.request.thread_load {
+                        let queue = ResumeQueue {
+                            queues: self.clone(),
+                            key: key.clone(),
+                            changed: changed.clone(),
+                            params: params.clone(),
+                            disconnect: disconnect.clone(),
+                        };
+                        RESUME_QUEUE.scope(queue, request.request.run()).await;
+                    } else {
+                        request.request.run().await;
+                    }
                 }
                 continue;
             }
@@ -955,5 +1036,64 @@ mod tests {
             .await
             .expect("later read should start after the write")
             .expect("sender should be open");
+    }
+}
+
+#[cfg(test)]
+mod hydration_tests {
+    use super::*;
+    use tokio::sync::oneshot;
+    use tokio::time::Duration;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn warm_resume_allows_metadata_but_preserves_barriers() {
+        let queues = RequestSerializationQueues::default();
+        let key = RequestSerializationQueueKey::Thread {
+            thread_id: "example".into(),
+        };
+        let exclusive = RequestSerializationAccess::Exclusive;
+        let params = Arc::new(ThreadResumeParams::default());
+        let disconnect = CancellationToken::new();
+        let (entered, ready) = oneshot::channel();
+        let mut first = QueuedInitializedRequest::new_background(async move {
+            let result = hydrate_running_thread(async move {
+                entered.send(()).unwrap();
+                std::future::pending::<()>().await
+            })
+            .await;
+            assert!(result.is_none());
+        });
+        first.thread_load = ThreadLoad::Full(params.clone(), disconnect.clone());
+        queues.enqueue(key.clone(), exclusive, first).await;
+        ready.await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for (index, kind) in [
+            ThreadLoad::Full(params, CancellationToken::new()),
+            ThreadLoad::Metadata,
+            ThreadLoad::Other,
+            ThreadLoad::Metadata,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tx = tx.clone();
+            let mut request = QueuedInitializedRequest::new_background(async move {
+                tx.send(index).unwrap();
+            });
+            request.thread_load = kind;
+            queues.enqueue(key.clone(), exclusive, request).await;
+        }
+        assert_eq!(
+            timeout(Duration::from_secs(5), rx.recv()).await.unwrap(),
+            Some(1)
+        );
+        disconnect.cancel();
+        for index in [0, 2, 3] {
+            assert_eq!(
+                timeout(Duration::from_secs(5), rx.recv()).await.unwrap(),
+                Some(index)
+            );
+        }
     }
 }

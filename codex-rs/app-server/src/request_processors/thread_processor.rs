@@ -3783,6 +3783,16 @@ impl ThreadRequestProcessor {
         &self,
         thread_id: ThreadId,
     ) -> Result<Vec<Turn>, JSONRPCErrorError> {
+        let started = std::time::Instant::now();
+        tracing::debug!(%thread_id, "loading full thread history");
+        // Local history can page items across turns. Avoid re-opening and validating
+        // every segment once per turn when a client asks for the entire thread.
+        let batch = self.local_store().is_some();
+        let view = if batch {
+            TurnItemsView::NotLoaded
+        } else {
+            TurnItemsView::Full
+        };
         let mut cursor = None;
         let mut turns = Vec::new();
         loop {
@@ -3792,13 +3802,13 @@ impl ThreadRequestProcessor {
                     cursor.clone(),
                     Some(THREAD_TURNS_MAX_LIMIT as u32),
                     Some(SortDirection::Asc),
-                    Some(TurnItemsView::Full),
+                    Some(view),
                     /*experimental_api_enabled*/ false,
                 )
                 .await?;
             turns.extend(page.data.into_iter().map(|entry| entry.turn));
             let Some(next_cursor) = page.next_cursor else {
-                return Ok(turns);
+                break;
             };
             if cursor.as_ref() == Some(&next_cursor) {
                 return Err(internal_error(format!(
@@ -3806,6 +3816,69 @@ impl ThreadRequestProcessor {
                 )));
             }
             cursor = Some(next_cursor);
+        }
+        if batch && !turns.is_empty() {
+            self.fill_local_thread_items(thread_id, &mut turns).await?;
+        }
+        tracing::debug!(%thread_id, turns = turns.len(), elapsed_ms = started.elapsed().as_millis() as u64,
+            "full thread history ready");
+        Ok(turns)
+    }
+
+    async fn fill_local_thread_items(
+        &self,
+        thread_id: ThreadId,
+        turns: &mut [Turn],
+    ) -> Result<(), JSONRPCErrorError> {
+        let count = turns.len();
+        let mut by_id = std::collections::HashMap::with_capacity(count);
+        for turn in turns.iter_mut() {
+            turn.items_view = TurnItemsView::Full;
+            by_id.insert(turn.id.as_str(), &mut turn.items);
+        }
+        if by_id.len() != count {
+            // A repeated turn ID is ambiguous across a fork boundary. Preserve
+            // the older per-turn lookup in that case.
+            drop(by_id);
+            for turn in turns {
+                turn.items = self.paginated_turn_full_items(thread_id, &turn.id).await?;
+            }
+            return Ok(());
+        }
+        let mut cursor = None;
+        loop {
+            let page = self
+                .thread_store
+                .list_items(StoreListItemsParams {
+                    thread_id,
+                    turn_id: None,
+                    item_ids: None,
+                    include_archived: true,
+                    position: cursor.clone().map(StoreListItemsPosition::Cursor),
+                    page_size: THREAD_ITEMS_MAX_LIMIT,
+                    sort_direction: StoreSortDirection::Asc,
+                    sort_key: StoreItemSortKey::CreatedAtOrdinal,
+                    after_updated_at_ordinal: None,
+                    before_updated_at_ordinal: None,
+                })
+                .await
+                .map_err(paginated_history_list_error)?;
+            for item in &page.items {
+                // A new turn can arrive after the initial list. The listener merges
+                // live activity; never attach such an item to a different turn.
+                if let Some(items) = by_id.get_mut(item.turn_id.as_str()) {
+                    items.push(stored_thread_item_to_api_item(item)?);
+                }
+            }
+            let Some(next) = page.next_cursor else {
+                return Ok(());
+            };
+            if cursor.as_ref() == Some(&next) {
+                return Err(internal_error(format!(
+                    "repeated item cursor for thread {thread_id}"
+                )));
+            }
+            cursor = Some(next);
         }
     }
 
@@ -4175,9 +4248,11 @@ impl ThreadRequestProcessor {
                     // The listener may need this permit to finish the response.
                     drop(permit);
                     // A stopped listener can discard an accepted command before responding.
+                    tracing::debug!(thread_id = %params.thread_id, "waiting for resume listener");
                     completion
                         .await
                         .map_err(|_| thread_closing_for_resume(&params.thread_id))?;
+                    tracing::debug!(thread_id = %params.thread_id, "resume listener completed");
                     return Ok(ControlFlow::Break(()));
                 }
                 RunningThreadResumeResult::NotRunning(stored_thread) => stored_thread,
@@ -5118,7 +5193,13 @@ impl ThreadRequestProcessor {
                 .pending_resume_goal_state(existing_thread.as_ref())
                 .await;
             let paginated_turns = if paginated_resume && include_turns {
-                Some(self.paginated_thread_full_turns(existing_thread_id).await?)
+                Some(
+                    crate::request_serialization::hydrate_running_thread(
+                        self.paginated_thread_full_turns(existing_thread_id),
+                    )
+                    .await
+                    .ok_or_else(|| thread_closing_for_resume(existing_thread_id))??,
+                )
             } else {
                 None
             };
