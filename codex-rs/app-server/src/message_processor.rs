@@ -1130,13 +1130,14 @@ impl MessageProcessor {
         };
         let serialization_scope = codex_request.serialization_scope();
         let thread_load = match &codex_request {
-            ClientRequest::ThreadRead { params, .. } if !params.include_turns => {
-                ThreadLoad::Metadata
+            ClientRequest::ThreadRead { params, .. } if params.include_turns => {
+                ThreadLoad::FullRead
             }
+            ClientRequest::ThreadRead { .. } => ThreadLoad::Metadata,
             ClientRequest::ThreadResume { params, .. }
                 if !params.exclude_turns && params.path.is_none() && params.history.is_none() =>
             {
-                ThreadLoad::Full(Arc::new(params.clone()), session.disconnect.clone())
+                ThreadLoad::FullResume(Arc::new(params.clone()), session.disconnect.clone())
             }
             _ => ThreadLoad::Other,
         };
