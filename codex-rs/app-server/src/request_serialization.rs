@@ -116,7 +116,8 @@ pub(crate) enum ThreadLoad {
     #[default]
     Other,
     Metadata,
-    Full(Arc<ThreadResumeParams>, CancellationToken),
+    FullRead,
+    FullResume(Arc<ThreadResumeParams>, CancellationToken),
 }
 
 struct ResumeQueue {
@@ -146,34 +147,15 @@ pub(crate) async fn hydrate_running_thread<T>(load: impl Future<Output = T>) -> 
     }) else {
         return Some(load.await);
     };
-    let mut reads = FuturesUnordered::new();
-    tokio::pin!(load);
-    changed.notify_one();
-    let result = loop {
-        tokio::select! {
-            biased;
-            () = disconnect.cancelled() => break None,
-            result = &mut load => break Some(result),
-            Some(()) = reads.next(), if !reads.is_empty() => {},
-            () = changed.notified() => {
-                let mut queues = queues.inner.lock().await;
-                let Some(queue) = queues.get_mut(&key) else { continue };
-                let mut i = 0;
-                while let Some(next) = queue.requests.get(i) {
-                    match &next.request.thread_load {
-                        ThreadLoad::Full(other, _) if other == &params => i += 1,
-                        ThreadLoad::Metadata => {
-                            let Some(read) = queue.requests.remove(i) else { break };
-                            reads.push(read.request.run());
-                        }
-                        _ => break,
-                    }
-                }
+    queues
+        .run_with_metadata(&key, &changed, Some(&params), async {
+            tokio::select! {
+                biased;
+                () = disconnect.cancelled() => None,
+                result = load => Some(result),
             }
-        }
-    };
-    while reads.next().await.is_some() {}
-    result
+        })
+        .await
 }
 
 pub(crate) struct QueuedInitializedRequest {
@@ -300,6 +282,46 @@ impl RequestSerializationQueues {
         }
     }
 
+    /// Keep a single history load in flight. Only metadata may pass queued reads.
+    /// A resume is a barrier except for identical reattachments during warm hydration.
+    /// Join admitted reads before releasing this queue to a writer.
+    async fn run_with_metadata<T>(
+        &self,
+        key: &RequestSerializationQueueKey,
+        changed: &Notify,
+        resume: Option<&ThreadResumeParams>,
+        load: impl Future<Output = T>,
+    ) -> T {
+        let mut reads = FuturesUnordered::new();
+        tokio::pin!(load);
+        changed.notify_one();
+        let result = loop {
+            tokio::select! {
+                biased;
+                result = &mut load => break result,
+                Some(()) = reads.next(), if !reads.is_empty() => {},
+                () = changed.notified() => {
+                    let mut queues = self.inner.lock().await;
+                    let Some(queue) = queues.get_mut(key) else { continue };
+                    let mut i = 0;
+                    while let Some(next) = queue.requests.get(i) {
+                        match &next.request.thread_load {
+                            ThreadLoad::FullRead => i += 1,
+                            ThreadLoad::FullResume(other, _) if resume == Some(other.as_ref()) => i += 1,
+                            ThreadLoad::Metadata => {
+                                let Some(read) = queue.requests.remove(i) else { break };
+                                reads.push(read.request.run());
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            }
+        };
+        while reads.next().await.is_some() {}
+        result
+    }
+
     async fn drain(self, key: RequestSerializationQueueKey) {
         loop {
             let (requests, changed) = {
@@ -332,17 +354,22 @@ impl RequestSerializationQueues {
 
             if requests[0].access == RequestSerializationAccess::Exclusive {
                 for request in requests {
-                    if let ThreadLoad::Full(params, disconnect) = &request.request.thread_load {
-                        let queue = ResumeQueue {
-                            queues: self.clone(),
-                            key: key.clone(),
-                            changed: changed.clone(),
-                            params: params.clone(),
-                            disconnect: disconnect.clone(),
-                        };
-                        RESUME_QUEUE.scope(queue, request.request.run()).await;
-                    } else {
-                        request.request.run().await;
+                    match &request.request.thread_load {
+                        ThreadLoad::FullRead => {
+                            self.run_with_metadata(&key, &changed, None, request.request.run())
+                                .await;
+                        }
+                        ThreadLoad::FullResume(params, disconnect) => {
+                            let queue = ResumeQueue {
+                                queues: self.clone(),
+                                key: key.clone(),
+                                changed: changed.clone(),
+                                params: params.clone(),
+                                disconnect: disconnect.clone(),
+                            };
+                            RESUME_QUEUE.scope(queue, request.request.run()).await;
+                        }
+                        _ => request.request.run().await,
                     }
                 }
                 continue;
@@ -1047,6 +1074,103 @@ mod hydration_tests {
     use tokio::time::timeout;
 
     #[tokio::test]
+    async fn full_read_admits_only_metadata_and_joins_it_before_advancing() {
+        let queues = RequestSerializationQueues::default();
+        let key = RequestSerializationQueueKey::Thread {
+            thread_id: "example".into(),
+        };
+        let exclusive = RequestSerializationAccess::Exclusive;
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_load, load) = oneshot::channel::<()>();
+        let (release_metadata, metadata) = oneshot::channel::<()>();
+        let (release_write, write) = oneshot::channel::<()>();
+        for (index, (kind, wait)) in [
+            (ThreadLoad::FullRead, Some(load)),
+            (ThreadLoad::FullRead, None),
+            (ThreadLoad::Metadata, Some(metadata)),
+            (ThreadLoad::Other, Some(write)),
+            (ThreadLoad::Metadata, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tx = events.clone();
+            let mut request =
+                QueuedInitializedRequest::new(Arc::new(ConnectionRpcGate::new()), async move {
+                    tx.send(index).unwrap();
+                    if let Some(wait) = wait {
+                        wait.await.unwrap();
+                        tx.send(index + 10).unwrap();
+                    }
+                });
+            request.thread_load = kind;
+            queues.enqueue(key.clone(), exclusive, request).await;
+        }
+        timeout(Duration::from_secs(5), async {
+            assert_eq!(rx.recv().await, Some(0));
+            assert_eq!(rx.recv().await, Some(2));
+            release_load.send(()).unwrap();
+            assert_eq!(rx.recv().await, Some(10));
+            release_metadata.send(()).unwrap();
+            assert_eq!(rx.recv().await, Some(12));
+            assert_eq!(rx.recv().await, Some(1));
+            assert_eq!(rx.recv().await, Some(3));
+            release_write.send(()).unwrap();
+            assert_eq!(rx.recv().await, Some(13));
+            assert_eq!(rx.recv().await, Some(4));
+        })
+        .await
+        .expect("thread queue stalled");
+    }
+
+    #[tokio::test]
+    async fn full_read_cannot_skip_a_resume() {
+        let queues = RequestSerializationQueues::default();
+        let key = RequestSerializationQueueKey::Thread {
+            thread_id: "example".into(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release, wait) = oneshot::channel::<()>();
+        let mut wait = Some(wait);
+        for (index, kind) in [
+            ThreadLoad::FullRead,
+            ThreadLoad::Metadata,
+            ThreadLoad::FullResume(
+                Arc::new(ThreadResumeParams::default()),
+                CancellationToken::new(),
+            ),
+            ThreadLoad::Metadata,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tx = tx.clone();
+            let block = wait.take();
+            let mut request = QueuedInitializedRequest::new_background(async move {
+                tx.send(index).unwrap();
+                if let Some(block) = block {
+                    block.await.unwrap();
+                    tx.send(4).unwrap();
+                }
+            });
+            request.thread_load = kind;
+            queues
+                .enqueue(key.clone(), RequestSerializationAccess::Exclusive, request)
+                .await;
+        }
+        timeout(Duration::from_secs(5), async {
+            assert_eq!(rx.recv().await, Some(0));
+            assert_eq!(rx.recv().await, Some(1));
+            release.send(()).unwrap();
+            for index in [4, 2, 3] {
+                assert_eq!(rx.recv().await, Some(index));
+            }
+        })
+        .await
+        .expect("resume barrier stalled");
+    }
+
+    #[tokio::test]
     async fn warm_resume_allows_metadata_but_preserves_barriers() {
         let queues = RequestSerializationQueues::default();
         let key = RequestSerializationQueueKey::Thread {
@@ -1064,12 +1188,12 @@ mod hydration_tests {
             .await;
             assert!(result.is_none());
         });
-        first.thread_load = ThreadLoad::Full(params.clone(), disconnect.clone());
+        first.thread_load = ThreadLoad::FullResume(params.clone(), disconnect.clone());
         queues.enqueue(key.clone(), exclusive, first).await;
         ready.await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         for (index, kind) in [
-            ThreadLoad::Full(params, CancellationToken::new()),
+            ThreadLoad::FullResume(params, CancellationToken::new()),
             ThreadLoad::Metadata,
             ThreadLoad::Other,
             ThreadLoad::Metadata,

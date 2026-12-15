@@ -16,6 +16,8 @@ An inline result has no second delivery. The default stays off. Terminating the 
 
 ## Opening large threads
 
+For a given thread, a full `thread/read` can serve metadata-only reads while loading history, including on cold start. Metadata can pass other queued full reads. Full reads still run one at a time. A queued mutation or resume blocks later metadata until its turn.
+
 During the history read of an already running paginated thread, metadata-only reads can pass identical pending full resumes. A different resume or a mutation remains a barrier. Admitted metadata reads finish before the listener continues. Disconnect cancels the scoped history read. Cold resume and the listener's subscription phase remain serialized.
 
 Full local reads page items across turns, preserving item order. Repeated turn IDs fall back to per-turn retrieval. The response still contains the entire requested history. Prefer `excludeTurns: true` and `initialTurnsPage` in clients that can page. Debug traces cover queuing, history assembly, cursor reads, listener completion and response delivery. A slow-response warning does not abort subscription.
