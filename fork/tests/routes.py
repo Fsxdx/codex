@@ -28,7 +28,7 @@ asyncio.run(check())
 """
 
 
-def run(peers):
+def run(peers, peer_dir=None):
     if len(set(peers)) != 2 or not set(peers) <= fleet.PEERS:
         raise ValueError("Choose two configured peers")
     nonce = uuid.uuid4().hex[:8]
@@ -68,7 +68,7 @@ def run(peers):
             r = hub.route(
                 "mac",
                 {
-                    "op": "delegate",
+                    "op": "continue",
                     "mode": "task",
                     "host": dst,
                     "thread_id": tid,
@@ -95,7 +95,12 @@ def run(peers):
                 subprocess.check_output(
                     [*fleet.SSH, fleet.HOSTS[src], command],
                     text=True,
-                    input=peer_program,
+                    input=(
+                        f"import sys; sys.path.insert(0, {peer_dir!r})\n"
+                        if peer_dir
+                        else ""
+                    )
+                    + peer_program,
                     timeout=140,
                 )
             )
@@ -105,7 +110,12 @@ def run(peers):
         )
 
         after = fleet.history(dst, tid, 8, None)["turns"]
-        assert after == before and r.get("context_updated") is True, r.get("status")
+        assert (
+            after[1:] == before
+            and after[0]["turn_id"] == r["turn_id"]
+            and not after[0]["user"]
+            and not after[0]["agent"]
+        ), r.get("status")
         with fleet.connect(dst) as c:
             assert not c.request("thread/queue/list", threadId=tid, limit=1)["data"]
 

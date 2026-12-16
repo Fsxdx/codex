@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import uuid
 from contextlib import nullcontext
@@ -41,54 +42,16 @@ class Messaging(TestCase):
     def fake(self, method, **kwargs):
         if method == "thread/read":
             return {"thread": {"id": self.tid, "status": {"type": "idle"}}}
-        if method == "thread/fork":
+        if method == "thread/queue/list":
+            return {"data": []}
+        if method == "thread/fleet":
+            if "message" in kwargs:
+                return {"turnId": str(uuid.uuid4()), "status": "started"}
             return {
-                "thread": {
-                    "id": str(uuid.uuid4()),
-                    "status": {"type": "idle"},
-                    "forkedFromId": self.tid,
-                    "ephemeral": True,
-                }
+                "turnId": kwargs["turnId"],
+                "answer": kwargs["messageId"],
+                "status": "completed",
             }
-        if method == "turn/start":
-            turn = str(uuid.uuid4())
-
-            def done(tid, turn, text):
-                return {
-                    "method": "turn/completed",
-                    "params": {
-                        "threadId": tid,
-                        "turn": {
-                            "id": turn,
-                            "status": "completed",
-                            "items": [{"type": "agentMessage", "text": text}],
-                        },
-                    },
-                }
-
-            self.c.events.extend(
-                [
-                    {
-                        "id": 7,
-                        "method": "item/commandExecution/requestApproval",
-                        "params": {"threadId": self.tid, "turnId": str(uuid.uuid4())},
-                    },
-                    {
-                        "id": 6,
-                        "method": "item/commandExecution/requestApproval",
-                        "params": {
-                            "threadId": kwargs["threadId"],
-                            "turnId": str(uuid.uuid4()),
-                        },
-                    },
-                    done(self.tid, turn, "wrong chat"),
-                    done(kwargs["threadId"], str(uuid.uuid4()), "wrong turn"),
-                    done(kwargs["threadId"], turn, kwargs["clientUserMessageId"]),
-                ]
-            )
-            return {"turn": {"id": turn}}
-        if method in ("thread/unsubscribe", "thread/inject_items", "turn/interrupt"):
-            return {}
         raise AssertionError(method)
 
     def test_exact_reply_and_receipt_ownership(self):
@@ -99,40 +62,115 @@ class Messaging(TestCase):
             self.assertEqual(x["status"], "completed", x)
             self.assertEqual(x["agent"], req["message_id"])
             self.assertEqual(hub.route(source, req), x)
+            for change in (
+                {"message": "different"},
+                {"thread_id": str(uuid.uuid4())},
+                {"host": "west"},
+            ):
+                with self.assertRaises(ValueError):
+                    hub.route(source, dict(req, **change))
             with self.assertRaises(ValueError):
                 hub.route(
                     "west",
                     {"op": "wait", "source": source, "message_id": x["message_id"]},
                 )
-        children = [
-            a.kwargs["threadId"]
-            for a in self.c.request.call_args_list
-            if a.args[0] == "turn/start"
-        ]
-        self.assertEqual(len(children), 2)
-        self.assertEqual(len(set(children)), 2)
-        self.assertNotIn(self.tid, children)
-        with self.assertRaises(ValueError):
-            hub.route("east", dict(self.req, host="local", source="mac"))
-
-    def test_approval_stops_only_the_fork(self):
-        def approval(method, **params):
-            if method == "turn/start":
-                self.c.events.append(
-                    {"id": 8, "method": "item/commandExecution/requestApproval"}
-                )
-            return self.fake(method, **params)
-
-        self.c.request.side_effect = approval
-        result = hub.route("east", dict(self.req, seconds=4))
-        self.assertEqual(result["status"], "needs_input")
         targets = [
             a.kwargs["threadId"]
             for a in self.c.request.call_args_list
-            if a.args[0] == "turn/interrupt"
+            if a.args[0] == "thread/fleet" and "message" in a.kwargs
         ]
-        self.assertEqual(len(targets), 1)
-        self.assertNotIn(self.tid, targets)
+        self.assertEqual(targets, [self.tid, self.tid])
+        with self.assertRaises(ValueError):
+            hub.route("east", dict(self.req, host="local", source="mac"))
+
+    def test_uncertain_start_never_resubmitted(self):
+        def disconnect(method, **params):
+            if method == "thread/fleet":
+                raise ConnectionError("lost ack")
+            return self.fake(method, **params)
+
+        self.c.request.side_effect = disconnect
+        req = dict(self.req, seconds=4)
+        self.assertEqual(hub.route("east", req)["status"], "delivery_unknown")
+        self.assertEqual(hub.route("east", req)["status"], "delivery_unknown")
+        self.assertEqual(
+            [x.args[0] for x in self.c.request.call_args_list].count("thread/fleet"), 1
+        )
+
+    def test_busy_race_read_reconnect_and_wrong_turn(self):
+        starts = reads = 0
+
+        def respond(method, **params):
+            nonlocal starts, reads
+            if method == "thread/fleet":
+                if "message" in params:
+                    starts += 1
+                    if starts == 1:
+                        return {"status": "busy"}
+                else:
+                    reads += 1
+                    if reads == 1:
+                        raise ConnectionError("lost connection")
+                    return {
+                        "turnId": str(uuid.uuid4()),
+                        "status": "completed",
+                        "answer": "unrelated",
+                    }
+            return self.fake(method, **params)
+
+        self.c.request.side_effect = respond
+        with patch.object(hub, "RETRY_DELAY", 0.01):
+            r = hub.route("east", dict(self.req, seconds=4))
+        self.assertEqual((starts, reads), (2, 2))
+        self.assertEqual(r["status"], "delivery_unknown")
+        self.assertNotIn("agent", r)
+
+    def test_interactive_request_does_not_consume_the_observers_reply(self):
+        # The owner sees and answers the form. The observer can receive the
+        # same server request while it waits for an unrelated RPC response.
+        ws = MagicMock()
+        outgoing = []
+        pending = []
+
+        def send(raw):
+            message = json.loads(raw)
+            outgoing.append(message)
+            method = message["method"]
+            params = message["params"]
+            if method == "thread/fleet" and "turnId" in params:
+                pending.append(
+                    {
+                        "id": 88,
+                        "method": "item/tool/requestUserInput",
+                        "params": {"threadId": self.tid, "turnId": params["turnId"]},
+                    }
+                )
+                answer = {"status": "interrupted", "turnId": params["turnId"]}
+            else:
+                answer = self.fake(method, **params)
+            pending.append({"id": message["id"], "result": answer})
+
+        ws.send.side_effect = send
+        ws.recv.side_effect = lambda **kw: json.dumps(pending.pop(0))
+        self.c = hub.fleet.Client(ws)
+        result = hub.route("east", dict(self.req, seconds=4))
+        self.assertEqual(result["status"], "interrupted", result)
+        self.assertNotIn("agent", result)
+        self.assertFalse(any(m["id"] == 88 for m in outgoing))
+
+    def test_locked_writer_times_out_without_copy(self):
+        self.c.request.return_value = {
+            "thread": {"id": self.tid, "status": {"type": "notLoaded"}}
+        }
+        with (
+            patch.object(hub.fleet, "other_writer", return_value=True),
+            patch.object(hub, "ADMISSION_SECONDS", 0.15),
+        ):
+            r = hub.route("east", dict(self.req, seconds=3))
+        self.assertEqual(r["status"], "rejected")
+        self.assertEqual(
+            {a.args[0] for a in self.c.request.call_args_list}, {"thread/read"}
+        )
 
     def test_stale_client_cannot_reopen_visible_queue(self):
         for tid in (self.tid, None):

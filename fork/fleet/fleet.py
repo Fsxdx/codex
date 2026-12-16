@@ -15,18 +15,25 @@ from websockets.sync.client import unix_connect
 
 CONFIG = Path(__file__).with_name("hosts.json")
 SETTINGS = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
-HOSTS = {"local": None}
-for key, address in SETTINGS.get("addresses", {}).items():
-    if (
-        key in ("local", "mac")
-        or not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", key)
-        or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", address)
-    ):
-        raise ValueError("Invalid host configuration")
-    HOSTS[key] = address
-PEERS = set(SETTINGS.get("peers", []))
-if not PEERS <= HOSTS.keys() - {"local"}:
-    raise ValueError("Unknown peer")
+
+
+def destinations(settings):
+    hosts = {"local": None}
+    for key, address in settings.get("addresses", {}).items():
+        if (
+            key in ("local", "mac")
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", key)
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", address)
+        ):
+            raise ValueError("Invalid host configuration")
+        hosts[key] = address
+    peers = set(settings.get("peers", []))
+    if not peers <= hosts.keys() - {"local"}:
+        raise ValueError("Unknown peer")
+    return hosts, peers
+
+
+HOSTS, PEERS = destinations(SETTINGS)
 
 
 def workspace(host, index=0):
@@ -82,7 +89,7 @@ class Client:
     def __init__(self, ws):
         self.ws = ws
         self.seq = 0
-        self.events = None
+        self.observer = False
 
     def request(self, method, **params):
         self.seq += 1
@@ -94,13 +101,11 @@ class Client:
                 raise TimeoutError(method)
             msg = json.loads(self.ws.recv(timeout=remaining))
             if "method" in msg:
-                if self.events is not None and (
-                    msg["method"] in ("item/completed", "turn/completed") or "id" in msg
-                ):
-                    self.events.append(msg)
-                    continue
                 # A non-interactive observer must never grant approvals.
-                if "id" in msg:
+                # A Fleet worker only observes the owner's decision via
+                # activeFlags. Leave the request unanswered for the UI and
+                # continue to the matching response, even on a shared socket.
+                if "id" in msg and not self.observer:
                     raise RPCError("Needs an interactive client: " + msg["method"])
                 continue
             if msg.get("id") != self.seq:
@@ -111,7 +116,7 @@ class Client:
 
 
 @contextmanager
-def connect(host):
+def connect(host, *, desktop=False):
     if host not in HOSTS:
         raise ValueError("Use list_hosts for allowed host names")
     with ExitStack() as stack:
@@ -136,10 +141,13 @@ def connect(host):
                 stack.callback(stop, proc)
             options["sock"] = a
         else:
-            options["path"] = str(SOCK)
+            options["path"] = str(
+                SOCK.parents[1] / "fleet/desktop.sock" if desktop else SOCK
+            )
         try:
             ws = stack.enter_context(unix_connect(**options))
             c = Client(ws)
+            c.desktop = desktop
             c.info = c.request(
                 "initialize",
                 clientInfo={"name": "codex_fleet", "version": "1.0"},

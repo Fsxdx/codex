@@ -2,7 +2,7 @@
 
 [Design and event flow](DESIGN.md) · [Change log](CHANGELOG.md)
 
-For an existing conversation, `send_message_to_thread` defaults to a passive note. A `noted` receipt means context was accepted. No reply is expected. For a delegation, specify `mode="task"` and call `wait_for_reply` with the message ID. The worker uses an ephemeral fork and returns its result without adding a chat turn. If the receipt says `needs_input`, surface the decision to the user. Never send routine status or an extra acknowledgement.
+For an existing conversation, `send_message_to_thread` defaults to a passive note. A `noted` receipt means context was accepted. No reply is expected. For a delegation, specify `mode="task"` and call `wait_for_reply` with the message ID. The selected session continues its own work after it becomes idle. Its live terminals remain available. Fleet hides task and reply text. Tools, approvals, errors and technical turns can still be visible. A queued receipt means delivery is pending. An interrupted or uncertain task may have made changes. Inspect them before retrying. If the receipt says `needs_input`, surface the decision to the user. Never send routine status or an extra acknowledgement.
 
 Use Python 3.11 or newer. Keep all hostnames, workspace paths, service addresses, credentials, device names, databases and receipts outside the repository. The CLI reports the upstream version. Use the commit and executable SHA-256 to distinguish packages.
 
@@ -44,7 +44,8 @@ Inspect `~/.local/share/codex-fork/auto/` on the controller for state.json, roll
 ```bash
 "$py" -B -m unittest discover -s fork/tests
 bash fork/updater/probe.sh /absolute/path/to/package
+"$py" -B fork/tests/isolated_routes.py /path/to/validated/rollout.json
 "$py" -B fork/tests/routes.py --live east west
 ```
 
-The probe uses temporary homes and a loopback model. The explicit live test uses real model turns on three read-only chats and archives the test chats after verifying exact replies, unchanged visible history and empty queues.
+The probe uses temporary homes and a loopback model. The isolated routes test requires the staged control scripts on both peers. It uses SSH, the candidate daemons and temporary private relays alongside existing sessions. The explicit live test uses real model turns on three read-only chats and archives the test chats after verifying exact replies, absence of Fleet prose and empty queues.

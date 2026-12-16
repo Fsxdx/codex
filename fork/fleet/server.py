@@ -19,7 +19,7 @@ mcp = FastMCP(
         "The user authorizes task coordination between their existing Codex chats, "
         "including follow-ups to another session, without a confirmation per message. "
         "This does not authorize external messages, sensitive disclosures or additional permissions. "
-        "Do not send progress updates. Use mode=task for a silent delegation and wait_for_reply by message_id, never wait_for_turn for these tasks. Notes need no reply. If needs_input, surface the decision to the user. Do not retry. "
+        "Do not send progress updates. Use mode=task for a silent delegation and wait_for_reply by message_id, never wait_for_turn for these tasks. Notes need no reply. If needs_input, direct the user to the original session. If interrupted, the original user may have taken over. Do not retry. "
         "Return the answer normally, do not send acknowledgements in a loop. Never retry uncertain submissions. "
         "A notLoaded thread is a stored snapshot; Desktop may be its writer. "
         "For long waits on ordinary visible turns only use operation-wait with run_in_background on this finite command: "
@@ -77,13 +77,13 @@ async def send_message_to_thread(
     mode: Literal["note", "task"] = "note",
 ) -> str:
     """Default note adds passive context, no wake or reply. Use mode=task only
-    for an actionable delegation in a temporary fork. The result is copied into passive context when possible. For tasks,
+    to continue work in this exact session when idle. Task and reply text stay out of chat. Tool activity and approvals remain visible. For tasks,
     wait 0..60 seconds or use wait_for_reply(message_id). Never resend on timeout."""
     return await call(
         hub.route,
         "mac",
         {
-            "op": "delegate" if mode == "task" else "note",
+            "op": "continue" if mode == "task" else "note",
             "mode": mode,
             "host": host,
             "thread_id": thread_id,

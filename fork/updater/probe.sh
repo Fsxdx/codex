@@ -18,7 +18,7 @@ fi
 "$py" -B scripts/check_background_wake.py "$pkg/bin/codex"
 "$py" -B fork/tests/check_open.py "$PWD" "$pkg/bin/codex"
 case "$(uname -s)" in
-  Darwin) probe=fork/tests/check_mac_daemon.py ;;
+  Darwin) "$py" -B fork/tests/desktop_fleet.py "$pkg/bin/codex"; probe=fork/tests/check_mac_daemon.py ;;
   Linux) probe=scripts/check_daemon_package.py ;;
   *) exit 2 ;;
 esac

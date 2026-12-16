@@ -2,6 +2,16 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-16 · Continue the selected session
+
+Tasks now use `thread/fleet` on the selected owner. The previous temporary worker could read a snapshot but could not use an open terminal. Passive notes continue to wait for the next turn.
+
+- Verified a live terminal round trip, receipt replay, the next user message and history after restart on macOS and two Linux machines. Reproduced a visible standalone tool result and switched to agent context.
+- Verified all six SSH routes on isolated servers with a loopback model. Each task ran on its addressed thread and left the ordinary message queue empty.
+- On macOS, tested the stdio owner alongside a daemon. Caught a private reply reaching the sender after an interactive form. Repeated the scenario after the fix. Both manual steering and form answers stayed local.
+- Verified the generated experimental export and all 377 protocol tests. The updater regenerates the archive during a port. The stable API excludes this extension.
+- A running Desktop needs a fresh launch. Older servers cannot continue these tasks. A restarted process cannot restore arbitrary terminal handles. Tool activity and approval prompts remain visible. Inspect effects before retrying an interrupted task.
+
 ## 2026-12-16 · Silent delegation
 
 The previous queue left both a task and an answer in the recipient's chat. Delegations now use temporary forks. The sender retrieves the exact reply by receipt and the recipient gets a passive summary when available.

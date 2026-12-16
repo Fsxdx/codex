@@ -43,6 +43,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     }
                 ),
             }
+        if hasattr(self.server, "respond"):
+            item = self.server.respond(self.server.calls)
         events = [
             {"type": "response.created", "response": {"id": rid}},
             {"type": "response.output_item.done", "item": item},
@@ -79,12 +81,14 @@ def scratch():
 
 
 @contextmanager
-def isolated():
+def isolated(respond=None):
     with (
         scratch() as tmp,
         http.server.HTTPServer(("127.0.0.1", 0), Fixture) as server,
     ):
         server.calls = []
+        if respond is not None:
+            server.respond = respond
         threading.Thread(target=server.serve_forever, daemon=True).start()
         home = Path(tmp).resolve()
         codex = home / ".codex"

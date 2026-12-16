@@ -134,6 +134,15 @@ approval_mode = "prompt"
         write(cfg, after)
     if not a.peer:
         run(PY, "-E", "-s", "-B", "-c", "import hub; hub.db().close()", cwd=DEST)
+        socket_dir = HOME / ".codex/fleet"
+        socket_dir.mkdir(mode=0o700, exist_ok=True)
+        if (
+            socket_dir.resolve() != socket_dir
+            or socket_dir.stat().st_uid != os.getuid()
+            or socket_dir.stat().st_mode & 0o077
+        ):
+            raise ValueError("Fleet Desktop socket needs an owner-only directory")
+        write(socket_dir / "desktop-enabled", b"1\n")
     if not a.peer and updated:
         run(PY, "-E", "-s", "-B", DEST / "launch.py")
     print("installed", a.peer or "controller", "changed", updated)
