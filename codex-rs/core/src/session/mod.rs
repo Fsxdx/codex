@@ -2943,6 +2943,33 @@ impl Session {
 
     /// Persist the event to rollout and send it to clients.
     pub(crate) async fn send_event(&self, turn_context: &TurnContext, msg: EventMsg) {
+        // Preserve the model transcript, tool activity, decisions, errors and turn
+        // lifecycle. Route only the inter-session prose to the matching receipt.
+        if let Some(key) = turn_context
+            .client_turn_id
+            .as_deref()
+            .filter(|id| id.starts_with("fleet:"))
+        {
+            let result = match &msg {
+                EventMsg::AgentMessageContentDelta(_) | EventMsg::AgentMessage(_) => return,
+                EventMsg::ItemStarted(e) if matches!(e.item, TurnItem::AgentMessage(_)) => return,
+                EventMsg::ItemCompleted(e) if matches!(e.item, TurnItem::AgentMessage(_)) => return,
+                EventMsg::TurnComplete(e) if e.error.is_none() => {
+                    Some(("completed", e.last_agent_message.clone()))
+                }
+                EventMsg::TurnComplete(_) => Some(("failed", None)),
+                EventMsg::TurnAborted(_) => Some(("interrupted", None)),
+                _ => None,
+            };
+            if let Some((status, text)) = result {
+                let mut state = self.state.lock().await;
+                let replies = &mut state.fleet_replies;
+                if replies.len() >= 16 {
+                    replies.pop_front();
+                }
+                replies.push_back((key.to_owned(), turn_context.sub_id.clone(), status, text));
+            }
+        }
         crate::agent::turn_metrics::record_terminal_event(turn_context, &msg);
         if let Some((item_id, started_at_ms)) = msg.guardian_command_start() {
             // The client can see the command before execution. Keep its first start
@@ -6968,3 +6995,19 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "world_state_item_tests.rs"]
 mod world_state_item_tests;
+
+impl crate::CodexThread {
+    /// Only the exact receipt and turn pair can read this session's final answer.
+    pub async fn fleet_reply(
+        &self,
+        receipt: &str,
+        turn: &str,
+    ) -> Option<(&'static str, Option<String>)> {
+        let state = self.session.state.lock().await;
+        state
+            .fleet_replies
+            .iter()
+            .find(|(key, id, _, _)| key == receipt && id == turn)
+            .map(|(_, _, status, text)| (*status, text.clone()))
+    }
+}

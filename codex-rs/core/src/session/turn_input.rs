@@ -1140,6 +1140,15 @@ impl Session {
         let Some(active_task) = active_turn.task.as_ref() else {
             return Err(NotSubmittedReason::NoActiveTurn);
         };
+        // Never mix an interactive user's answer into a private inter-session reply.
+        if active_task
+            .turn_context
+            .client_turn_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("fleet:"))
+        {
+            return Err(NotSubmittedReason::NotIdle);
+        }
         let active_turn_id = &active_task.turn_context.sub_id;
 
         if let Some(expected_turn_id) = expected_turn_id

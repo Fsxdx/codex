@@ -90,6 +90,8 @@ pub(crate) struct SessionState {
     pub(crate) history: ContextManager,
     /// Durable injected mail awaiting an ordinary mailbox wake; never re-enqueued as input.
     pub(crate) pending_recorded_mail_sequence: u64,
+    pub(crate) fleet_replies:
+        std::collections::VecDeque<(String, String, &'static str, Option<String>)>,
     /// Newly recorded files awaiting best-effort lookup after the input batch is durable.
     pub(crate) pending_audio_duration_ids: BTreeSet<String>,
     /// Cancels work bound to discarded history or a superseded Guardian evidence policy.
@@ -155,6 +157,7 @@ impl SessionState {
             history,
             pending_audio_duration_ids: BTreeSet::new(),
             pending_recorded_mail_sequence: 0,
+            fleet_replies: Default::default(),
             history_reset: CancellationToken::new(),
             latest_rate_limits: None,
             latest_token_usage_record: None,

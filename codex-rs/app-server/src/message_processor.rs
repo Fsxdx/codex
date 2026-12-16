@@ -1082,6 +1082,7 @@ impl MessageProcessor {
             | ClientRequest::ThreadArchive { .. } => (Some(self.turn_admission.admit()?), false),
             ClientRequest::ThreadSample { .. }
             | ClientRequest::ThreadGuardianReview { .. }
+            | ClientRequest::ThreadFleet { .. }
             | ClientRequest::TurnStart { .. }
             | ClientRequest::TurnSteer { .. }
             | ClientRequest::ReviewStart { .. }
@@ -1945,6 +1946,9 @@ impl MessageProcessor {
                         review.await
                     }
                 }
+            }
+            ClientRequest::ThreadFleet { params, .. } => {
+                self.turn_processor.thread_fleet(&request_id, params).await
             }
             ClientRequest::ThreadInjectItems { params, .. } => {
                 self.turn_processor
