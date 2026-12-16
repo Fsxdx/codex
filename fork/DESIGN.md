@@ -58,6 +58,12 @@ The [thread/fleet handler](../codex-rs/app-server/src/request_processors/turn_pr
 - A note has no turn ID. A lost acknowledgement can leave `note_unknown`. Do not automatically create another message.
 - Durable waits store a local operation identity and deadline. Recovery checks the saved result and thread ownership before resuming delivery. It never reruns an arbitrary user command. A new task and a recovered result use separate paths.
 
+### Desktop ownership after a restart
+
+For an opted-in Mac, the background daemon and the Desktop stdio server share the same history and writer locks. An unloaded thread on one server may be open on the other. The recovery service first confirms the receipt, account and path. When the daemon does not own the thread, it leaves a completed wait pending until Desktop is available. The private versioned socket only accepts a same-ID resume without overrides and a bounded operation-wait tool result in addition to the existing Fleet methods. The owner checks for queued input before delivery.
+
+On an opted-in Mac, a task for an unloaded chat waits up to the admission deadline for Desktop. If the owner remains unavailable the task is rejected. A note for such a chat fails immediately. A thread already running on the daemon stays there. Never unlink writer locks or terminate open terminals to force a handover. During transition from the older Desktop build, stored results wait for a full Desktop relaunch. Ordinary native waits still wake their owning process directly.
+
 ## Upgrade boundaries
 
 1. Port changes from the previous verified source to a stable upstream Rust tag. Review unresolved conflicts. Keep machine configuration out of the patch.

@@ -22,6 +22,8 @@ The installer keeps existing chat settings, updates the owner-only helper files 
 
 The handoff tool starts a continuation from a user-authorized summary. Use the receipt with `wait_for_turn`. Local forks preserve history. The terminal reader shows recorded commands and background metadata. Attachment methods persist server metadata and leave Git untouched. Desktop-specific presentation, UI preferences, live PTY access and voice controls are outside this interface.
 
+If Desktop reports another app owns a chat, check for a live terminal or active turn on the other server. Wait for that owner to finish. Never remove lock files. On an opted-in Mac, interrupted waits for unloaded chats remain queued until a Desktop supporting the recovery socket starts. A full quit and relaunch picks up an updated CLI. Check the actual running process separately from the daemon.
+
 ## Release procedure
 
 Use a clean release branch derived from the exact stable Rust tag. Both platforms need an existing standalone resource package. The Mac builder uses the Rust and CMake environments under `~/.local/share/codex-fork` and the matching verified V8 cache or the upstream Bazel toolchain. The Linux builder expects a user systemd instance supporting mount isolation, build environment `~/.local/share/codex-build/env`, Rust cache in `~/.cache/codex-release`, and `~/.local/share/codex-fork/resources`. Keep the Mac CLI path launch agent configured and SSH hosts known before enabling deployment.

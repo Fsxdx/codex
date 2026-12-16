@@ -141,13 +141,16 @@ def connect(host, *, desktop=False):
                 stack.callback(stop, proc)
             options["sock"] = a
         else:
-            options["path"] = str(
-                SOCK.parents[1] / "fleet/desktop.sock" if desktop else SOCK
-            )
+            v2 = SOCK.parents[1] / "fleet/desktop-v2.sock"
+            path = v2 if v2.is_socket() else SOCK.parents[1] / "fleet/desktop.sock"
+            options["path"] = str(path if desktop else SOCK)
         try:
             ws = stack.enter_context(unix_connect(**options))
             c = Client(ws)
             c.desktop = desktop
+            c.desktop_resume = desktop and options.get("path", "").endswith(
+                "/desktop-v2.sock"
+            )
             c.info = c.request(
                 "initialize",
                 clientInfo={"name": "codex_fleet", "version": "1.0"},

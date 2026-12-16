@@ -2,10 +2,13 @@
 
 import json
 import queue
+import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -66,7 +69,7 @@ def run(binary):
         }
 
     with (
-        fixture.isolated(respond) as (home, _calls, _, env),
+        fixture.isolated(respond) as (home, calls, daemon, env),
         patch.object(
             fleet, "SOCK", home / ".codex/app-server-control/app-server-control.sock"
         ),
@@ -76,6 +79,46 @@ def run(binary):
         d = home / ".codex/fleet"
         d.mkdir(mode=0o700)
         (d / "desktop-enabled").touch(mode=0o600)
+        # A check completed while Desktop was closed. Recovery must not
+        # acquire the thread on the daemon, even before Desktop's first read.
+        cold = fixture.start(home)
+        daemon("stop")
+        daemon("start")
+        calls.clear()
+        target = home / "done"
+        target.write_text("ok")
+        folder = Path(fixture.__file__).parent
+        dbpath = home / ".local/state/codex-operation-wait/watches.sqlite3"
+        subprocess.run(
+            [sys.executable, "-B", folder / "wait.py", "--durable", "file", target],
+            env={**env, "CODEX_THREAD_ID": cold},
+            cwd=home,
+            timeout=15,
+            check=True,
+        )
+
+        def tick():
+            with closing(sqlite3.connect(dbpath)) as conn, conn:
+                conn.execute("UPDATE watches SET due=0")
+            subprocess.run(
+                [sys.executable, "-B", folder / "recovery.py", "tick"],
+                env=env,
+                cwd=home,
+                timeout=40,
+                check=True,
+            )
+            with closing(sqlite3.connect(dbpath)) as conn:
+                return conn.execute("select state,note,turn from watches").fetchone()
+
+        waiting = tick()
+        assert waiting[1] == "waiting for Desktop" and not calls, waiting
+        # A concurrent Fleet request must not race recovery for ownership.
+        with hub.owner("local", cold) as agent:
+            assert (
+                hub.destination(agent, "local", cold)["status"]["type"] == "notLoaded"
+            )
+        with fixture.client(home) as read_daemon:
+            assert cold not in read_daemon("thread/loaded/list", limit=50)["data"]
         events = queue.Queue()
         received = []
         p = subprocess.Popen(
@@ -134,7 +177,7 @@ def run(binary):
             )["thread"]["id"]
             rpc(3, "turn/start", threadId=tid, input=[{"type": "text", "text": "seed"}])
             completed()
-            assert (d / "desktop.sock").is_socket()
+            assert (d / "desktop-v2.sock").is_socket()
             assert fleet.other_writer(
                 "local", {"id": tid, "status": {"type": "notLoaded"}}
             )
@@ -215,6 +258,26 @@ def run(binary):
             assert "form answer" in str(history) and form not in str(history)
             print(
                 "PASS form stays with the original user and no form result reaches sender"
+            )
+            before = len(calls)
+            receipt = tick()
+            assert receipt[0] == "delivered", receipt
+            resumed = rpc(8, "thread/resume", threadId=cold, excludeTurns=True)[
+                "thread"
+            ]
+            assert resumed["id"] == cold
+            for _ in range(60):
+                t = rpc(9, "thread/read", threadId=cold, includeTurns=True)["thread"]
+                if len(t["turns"]) == 2 and t["turns"][-1]["status"] == "completed":
+                    break
+                time.sleep(0.15)
+            assert t["turns"][-1]["id"] == receipt[2] and len(calls) == before + 1
+            assert not any(i["type"] == "userMessage" for i in t["turns"][-1]["items"])
+            with fixture.client(home) as read_daemon:
+                assert cold not in read_daemon("thread/loaded/list", limit=50)["data"]
+            assert tick() == receipt and len(calls) == before + 1
+            print(
+                "PASS closed Desktop defers recovery, same session opens, single wake, no daemon writer"
             )
         finally:
             release.set()

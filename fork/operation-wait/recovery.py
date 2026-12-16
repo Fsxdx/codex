@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -281,10 +282,22 @@ def deliver(c, row, msg):
     def later(reason):
         modify(c, key, due=time.time() + 30, note=reason)
 
-    with unix_connect(
-        str(SOCK), uri="ws://localhost/rpc", proxy=None, open_timeout=5, close_timeout=1
-    ) as ws:
-        rpc = RPC(ws)
+    with contextlib.ExitStack() as stack:
+
+        def connect(path):
+            return RPC(
+                stack.enter_context(
+                    unix_connect(
+                        str(path),
+                        uri="ws://localhost/rpc",
+                        proxy=None,
+                        open_timeout=5,
+                        close_timeout=1,
+                    )
+                )
+            )
+
+        rpc = connect(SOCK)
         t = rpc.call("thread/read", threadId=tid, includeTurns=False)["thread"]
         if t["id"] != tid:
             raise ValueError("wrong chat")
@@ -305,16 +318,32 @@ def deliver(c, row, msg):
                 modify(c, key, state="unknown", note="check history before retrying")
             return
         if t["status"]["type"] == "notLoaded":
-            if writer(tid):
-                return later("other writer")
             owned = rpc.call(
                 "thread/list", currentAccountOnly=True, includedThreadIds=[tid], limit=1
             )["data"]
             if not any(x["id"] == tid for x in owned):
                 return later("not in current account")
-            t = rpc.call("thread/resume", threadId=tid, excludeTurns=True)["thread"]
+            # The daemon sees Desktop-owned threads as notLoaded. Opening a
+            # second writer here may lock Desktop out for the entire next job.
+            if sys.platform == "darwin" and (HOME / "fleet/desktop-enabled").is_file():
+                socket = HOME / "fleet/desktop-v2.sock"
+                if not socket.is_socket():
+                    return later("waiting for Desktop")
+                try:
+                    rpc = connect(socket)
+                except OSError:
+                    return later("waiting for Desktop")
+                t = rpc.call("thread/read", threadId=tid, includeTurns=False)["thread"]
+                if t["id"] != tid or Path(t["path"]).resolve() != path:
+                    return later("different Desktop thread")
+            if t["status"]["type"] == "notLoaded":
+                if writer(tid):
+                    return later("other writer")
+                t = rpc.call("thread/resume", threadId=tid, excludeTurns=True)["thread"]
         if t["id"] != tid or t["status"]["type"] != "idle":
             return later("busy")
+        if rpc.call("thread/queue/list", threadId=tid, limit=1)["data"]:
+            return later("queued input")
         if recorded(path, key):
             modify(c, key, state="delivered", note="confirmed after resume")
             return

@@ -2,6 +2,15 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-16 · Keep the original Mac chat accessible after recovery
+
+A completed wait during an app restart could load the chat into the background daemon. Desktop then reported another writer. With Desktop recovery enabled the result now waits for the Desktop process when the daemon has no live session. It resumes the same thread there. Existing terminal ownership is preserved.
+
+- Verified a completed wait with Desktop closed, a single wake on launch and immediate same-ID resume over stdio. The daemon never acquired the thread.
+- Ran the release probe, including rollback, and all six SSH routes on isolated profiles. The new Desktop socket requires a full relaunch.
+- Reproduced a model repeating a previous turn’s answer even though the next task arrived correctly. Marked the new task boundary explicitly. Four live SSH requests to the Mac returned the exact new answer in the same thread, with no visible message or queued input. Model output still needs verification.
+- The GUI can still report another writer for an independently running CLI or daemon session. No lock is stolen.
+
 ## 2026-12-16 · Continue the selected session
 
 Tasks now use `thread/fleet` on the selected owner. The previous temporary worker could read a snapshot but could not use an open terminal. Passive notes continue to wait for the next turn.
