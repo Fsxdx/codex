@@ -447,6 +447,37 @@ fn log_format_from_env() -> LogFormat {
     LogFormat::from_env_value(value.as_deref())
 }
 
+// Keep recovery on the Desktop writer. Reject ordinary turns, alternate
+// histories, arbitrary tools, and all configuration or permission overrides.
+#[cfg(target_os = "macos")]
+fn desktop_recovery_request(method: &str, params: Option<&serde_json::Value>) -> bool {
+    let Some(p) = params else { return false };
+    let Some(tid) = p["threadId"].as_str() else {
+        return false;
+    };
+    if uuid::Uuid::parse_str(tid).is_err() {
+        return false;
+    }
+    match method {
+        "thread/resume" => p == &serde_json::json!({"threadId":tid, "excludeTurns":true}),
+        "turn/start" => {
+            let Some(text) = p["toolOutput"]["output"].as_str() else {
+                return false;
+            };
+            text.len() <= 12000
+                && text
+                    .strip_prefix("operation-wait/")
+                    .and_then(|s| s.split_once(" {"))
+                    .is_some_and(|(id, _)| uuid::Uuid::parse_str(id).is_ok())
+                && p == &serde_json::json!({
+                    "threadId":tid, "input":[],
+                    "toolOutput":{"name":"exec_command","output":text,"retain":true}
+                })
+        }
+        _ => false,
+    }
+}
+
 pub async fn run_main(
     arg0_paths: Arg0DispatchPaths,
     cli_config_overrides: CliConfigOverrides,
@@ -877,7 +908,7 @@ pub async fn run_main_with_transport_options(
                     .is_file()
             {
                 let (tx, mut rx) = mpsc::channel::<TransportEvent>(CHANNEL_CAPACITY);
-                let path = config.codex_home.join("fleet/desktop.sock");
+                let path = config.codex_home.join("fleet/desktop-v2.sock");
                 match start_control_socket_acceptor(
                     path,
                     tx,
@@ -902,7 +933,8 @@ pub async fn run_main_with_transport_options(
                                         matches!(
                                             req.method.as_str(),
                                             "initialize" | "thread/fleet" | "thread/queue/list"
-                                        ) || (req.method == "thread/inject_items" && req.params.as_ref()
+                                        ) || desktop_recovery_request(req.method.as_str(), req.params.as_ref())
+                                        || (req.method == "thread/inject_items" && req.params.as_ref()
                                             .and_then(|v| v.get("items")).and_then(serde_json::Value::as_array)
                                             .is_some_and(|items| matches!(items.as_slice(), [note] if
                                                 note["retention"]=="default" && note["item"]["type"]=="agent_message"
