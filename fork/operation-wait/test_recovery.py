@@ -93,6 +93,17 @@ class Recovery(unittest.TestCase):
         for args, answer, rc in [
             (["yt", "hahn", "a-b-c-d"], '{"id":"a-b-c-d","state":"completed"}', 0),
             (
+                ["yt", "watt", "a-b-c-d"],
+                json.dumps('{"id":"a-b-c-d","state":"completed"}'),
+                0,
+            ),
+            (
+                ["yt", "watt", "a-b-c-d"],
+                json.dumps('{"id":"a-b-c-e","state":"completed"}'),
+                125,
+            ),
+            (["yt", "watt", "a-b-c-d"], "null", 125),
+            (
                 ["ci", "action", "job"],
                 '{"flow_launch_id":"job","status":"RUNNING"}',
                 75,

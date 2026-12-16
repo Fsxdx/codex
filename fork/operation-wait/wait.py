@@ -148,7 +148,14 @@ def external(a, timeout):
             timeout,
         )
         r = json.loads(text)
-        if r.get("id") != a.id:
+        # YT MCP may wrap the serialized operation in a JSON string.
+        if isinstance(r, str):
+            r = json.loads(r)
+        if (
+            not isinstance(r, dict)
+            or r.get("id") != a.id
+            or not isinstance(r.get("state"), str)
+        ):
             return BROKEN
         state = r["state"].lower()
         if state == "completed":

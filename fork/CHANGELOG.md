@@ -2,6 +2,14 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-16 · Read YT operation results in both provider formats
+
+The YT provider can return an operation as a JSON string containing serialized JSON. A completed operation previously produced a check error. The initial check and recovery now accept either format and validate the operation ID and state. A malformed response or a different ID still fails the check.
+
+- Reproduced the error on macOS and two Linux hosts. Verified the same completed operation after the fix on each host.
+- Cross-checked a completed YQL operation, a running Nirvana block and a completed block against the provider. Verified a file becoming ready on each host.
+- The wait skill now describes retaining existing watchers during a version change.
+
 ## 2026-12-16 · Keep the original Mac chat accessible after recovery
 
 A completed wait during an app restart could load the chat into the background daemon. Desktop then reported another writer. With Desktop recovery enabled the result now waits for the Desktop process when the daemon has no live session. It resumes the same thread there. Existing terminal ownership is preserved.
