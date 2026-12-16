@@ -51,3 +51,15 @@ bash fork/updater/probe.sh /absolute/path/to/package
 ```
 
 The probe uses temporary homes and a loopback model. The isolated routes test requires the staged control scripts on both peers. It uses SSH, the candidate daemons and temporary private relays alongside existing sessions. The explicit live test uses real model turns on three read-only chats and archives the test chats after verifying exact replies, absence of Fleet prose and empty queues.
+
+## Check an official CLI alongside a fork worker
+
+Run [mixed_cli.py](tests/mixed_cli.py) with the Fleet Python environment on macOS. The first path is the bundled CLI. The second must be the fork CLI with wake and Fleet support. Both use a temporary home and a local model fixture.
+
+```bash
+"$HOME/.local/share/codex-fleet/.venv/bin/python" -B fork/tests/mixed_cli.py \
+  /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex \
+  "$HOME/.codex/packages/app-server-daemon/current/bin/codex"
+```
+
+The test checks the actual command schema on each side, an independent wake, and a public MCP request from a stock chat to a separate worker chat. Revisit the assumptions if the stock CLI adds either feature. This test cannot check Desktop plugin access. That requires a signed-in Desktop session and a successful read-only call to the actual built-in tool.
