@@ -2953,8 +2953,10 @@ impl Session {
             // Resume normal presentation when an interactive input is actually
             // delivered. Never relay a user's follow-up answer to the peer.
             struct UserTookOver;
-            let takeover = matches!(&msg, EventMsg::UserMessage(_))
-                || matches!(&msg, EventMsg::ItemStarted(e) if matches!(e.item, TurnItem::UserMessage(_)))
+            let takeover = matches!(
+                &msg,
+                EventMsg::UserMessage(_) | EventMsg::RequestUserInput(_)
+            ) || matches!(&msg, EventMsg::ItemStarted(e) if matches!(e.item, TurnItem::UserMessage(_)))
                 || matches!(&msg, EventMsg::ItemCompleted(e) if matches!(e.item, TurnItem::UserMessage(_)));
             if takeover {
                 turn_context.extension_data.get_or_init(|| UserTookOver);
