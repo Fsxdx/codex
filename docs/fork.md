@@ -1,6 +1,6 @@
 # Linux app-server fork
 
-This patch series starts at `rust-v0.177.4`. It keeps the upstream RPC schema and version number. Use the Git SHA and executable checksum to identify a local build.
+This patch series starts at `rust-v0.178.0`. It keeps the upstream RPC schema and version number. Use the Git SHA and executable checksum to identify a local build.
 
 ## Background commands
 
@@ -13,6 +13,14 @@ In an interactive root session, the model can call `exec_command` with an option
 The normal sandbox, approval and process limits apply. The call yields early. If it returns a session ID, the model may finish its turn. After the process exits, Codex delivers its ID, exit code and up to 4096 trailing bytes as tool output in the same thread. That can trigger another model request and incur usage. The script can decide when to exit. There is no model polling loop.
 
 An inline result has no second delivery. The default stays off. Terminating the terminal or collecting it before the watcher delivers can suppress the notification. Interrupting the session suppresses wake while interrupted. Automatic turns remain subject to normal admission rules. A watch exists in memory and will not survive daemon shutdown or an explicit thread unload. One-shot invocations and child agents are unsupported.
+
+## Recovery for operation waits
+
+The optional fork/operation-wait module works with the existing binary. It needs Python 3.11+, websockets 16 in the local codex-fleet virtual environment, the default Codex home, and a running managed app-server. The adapters for external services also need the configured local MCP client. Run python3 fork/operation-wait/install.py as the desktop or daemon user to install the skill and the per-user launchd or systemd timer. Review the site-specific adapters before deployment.
+
+Use wait.py --once first. For pending operations start wait.py --durable with run_in_background. The command needs write access to ~/.local/state/codex-operation-wait. A per-watch file lock prevents races between the original process and recovery. The recovery timer rechecks typed operation IDs until the original deadline, then submits retained tool output to the original thread through the local socket. Delivery waits for a free writer. An ambiguous dispatch without a durable receipt is marked unknown for inspection instead of being repeated. A generic check is never replayed automatically. Its interruption triggers a request to verify the resource again. Ordinary shell commands have no recovery guarantee.
+
+Run test_restart.py with the absolute package binary as its first argument. Run again with native, and with native live. The tests use an isolated Codex home and a loopback model fixture. The remaining tests run via python3 -B -m unittest discover -s fork/operation-wait.
 
 ## Opening large threads
 
@@ -38,7 +46,7 @@ The build verifies the pinned V8 release, temporarily aligns local path versions
 Run from the branch containing only the fork commits above the given base tag. Supply a new absolute destination. Replace `latest` with a stable tag to pin it.
 
 ```bash
-bash scripts/port-fork.sh rust-v0.177.4 latest "$HOME/codex-next"
+bash scripts/port-fork.sh rust-v0.178.0 latest "$HOME/codex-next"
 ```
 
 This clones the tag, applies the series with git am and builds the candidate in the new checkout. Conflicts stop the run for inspection. Pass `--prepare-only` as a fourth argument to stop after applying patches. For a scheduled run use `--if-new` and supply a parent directory. It skips the current base and successful builds of the same tag and fork revision. Inspect an incomplete directory before retrying. Update the base argument after adopting a release. No script pushes or deploys a new release.

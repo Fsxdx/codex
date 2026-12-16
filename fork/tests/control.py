@@ -1,0 +1,107 @@
+"""Round trip the real Fleet MCP through stdio into disposable app-server storage."""
+
+import asyncio
+import json
+import shutil
+import sys
+from pathlib import Path
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "operation-wait"))
+import test_restart as fixture
+
+
+async def run(binary):
+    fixture.BINARY = Path(binary).resolve()
+    with fixture.isolated() as (home, calls, _daemon, env):
+        tid = fixture.start(home)
+        path = home / "fleet"
+        shutil.copytree(
+            ROOT / "fleet",
+            path,
+            ignore=shutil.ignore_patterns(
+                "hosts.json", ".venv", "*.sqlite", "*.log", "__pycache__"
+            ),
+        )
+        (path / "hosts.json").write_text(json.dumps({"roots": {"local": [str(home)]}}))
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-E", "-s", "-B", str(path / "server.py")],
+            cwd=path,
+            env=env,
+        )
+        async with stdio_client(params) as (rx, tx), ClientSession(rx, tx) as m:
+            await m.initialize()
+            print("advertised", len((await m.list_tools()).tools), flush=True)
+
+            async def tool(op, **kw):
+                result = await m.call_tool(op, dict(host="local", **kw))
+                if result.isError:
+                    raise RuntimeError(result.content[0].text)
+                print("ok", op, flush=True)
+                return (
+                    result.structuredContent
+                    if result.structuredContent
+                    and "result" not in result.structuredContent
+                    else json.loads(result.content[0].text)
+                )
+
+            assert "test" in str(await tool("read_thread", thread_id=tid))
+            await tool("set_thread_title", thread_id=tid, title="fleet test")
+            assert (await tool("read_thread", thread_id=tid))["title"] == "fleet test"
+            await tool("read_thread_terminal", thread_id=tid)
+            fork = (await tool("fork_thread", thread_id=tid))["thread_id"]
+            assert fork != tid and "test" in str(
+                await tool("read_thread", thread_id=fork)
+            )
+            await tool("set_thread_speed", thread_id=tid, fast=False)
+            sec = (await tool("create_sidebar_section", title="section"))["section"][
+                "id"
+            ]
+            await tool("rename_sidebar_section", section_id=sec, title="edited")
+            assert "edited" in str(await tool("list_sidebar_sections"))
+            await tool("move_thread_to_sidebar_section", thread_id=tid, section_id=sec)
+            await tool("move_thread_to_sidebar_section", thread_id=tid, section_id=None)
+            await tool("delete_sidebar_section", section_id=sec)
+            proj = (await tool("create_project", title="project"))["project"]["id"]
+            await tool("rename_project", project_id=proj, title="after")
+            assert "after" in str(await tool("list_projects"))
+            await tool("reorder_sidebar_projects", project_id=proj)
+            await tool("move_thread_to_project", thread_id=tid, project_id=proj)
+            await tool(
+                "attach_pull_request",
+                thread_id=tid,
+                url="https://github.com/example/project/pull/42",
+            )
+            await tool("attach_worktree", thread_id=tid, path=str(home))
+            rows = (await tool("list_attachments", thread_id=tid))["data"]
+            assert {r["attachmentType"] for r in rows} == {"worktree", "pull_request"}
+            for a in rows:
+                await tool(
+                    "remove_attachment",
+                    thread_id=tid,
+                    kind=a["attachmentType"],
+                    identity_key=a["identityKey"],
+                )
+            assert not (await tool("list_attachments", thread_id=tid))["data"]
+            await tool("set_thread_archived", thread_id=fork, archived=True)
+            assert fork in str(await tool("list_threads", archived=True))
+            await tool("set_thread_archived", thread_id=fork, archived=False)
+            assert fork in str(await tool("list_threads"))
+            assert len(calls) == 1, "control ops started an unexpected model turn"
+            row = await tool(
+                "create_thread",
+                title="workspace",
+                message="reply once",
+                writable=True,
+                wait_seconds=12,
+            )
+            assert row["status"] == "completed" and row["agent"] == "done", row
+            print("PASS isolated MCP, new workspace and one reply")
+
+
+if __name__ == "__main__":
+    asyncio.run(run(sys.argv[1]))

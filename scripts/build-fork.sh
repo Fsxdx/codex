@@ -18,45 +18,60 @@ cd codex-rs
 # The release tag may bump workspace.package.version without updating path packages.
 # Leave registry and git pins untouched, and restore the exact original file on exit.
 python3 - <<'PY'
+import ast
+import hashlib
 import os
 from pathlib import Path
 import subprocess
-import sys
-import time
+import tempfile
 import tomllib
 
-sys.path.insert(0, str(Path(os.environ["CODEX_REPO_ROOT"]) / "scripts"))
-from codex_package import v8
-
-version = v8.resolved_v8_crate_version()
+# The upstream Cargo helper now builds V8 with Bazel. Use the same sandboxed
+# prebuilt pair pinned by the release's MODULE.bazel for this Linux target.
+packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
+version, = {pkg["version"] for pkg in packages if pkg["name"] == "v8"}
 cache = Path.home() / ".cache/codex-fork" / f"v8-{version}"
 cache.mkdir(parents=True, exist_ok=True)
-target = f"{v8.V8_ARTIFACT_PROFILE}_x86_64-unknown-linux-gnu"
-manifest = cache / f"rusty_v8_{target}.sha256"
+target = "ptrcomp_sandbox_release_x86_64-unknown-linux-gnu"
 archive = cache / f"librusty_v8_{target}.a.gz"
 binding = cache / f"src_binding_{target}.rs"
+module = ast.parse((Path(os.environ["CODEX_REPO_ROOT"]) / "MODULE.bazel").read_text())
 
 
-def download(path):
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def ensure(path):
     url = f"https://github.com/openai/codex/releases/download/rusty-v8-v{version}/{path.name}"
-    tmp = path.with_suffix(f".{os.getpid()}.part")
-    try:
-        subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--retry", "3",
-                        "-o", tmp, f"{url}?t={time.time_ns()}"], check=True)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    pins = []
+    for node in module.body:
+        if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
+            continue
+        call = node.value
+        if not isinstance(call.func, ast.Name) or call.func.id != "http_file":
+            continue
+        fields = {kw.arg: kw.value for kw in call.keywords}
+        if "downloaded_file_path" not in fields:
+            continue
+        if ast.literal_eval(fields["downloaded_file_path"]) == path.name and url in ast.literal_eval(fields["urls"]):
+            pins.append(ast.literal_eval(fields["sha256"]))
+    if len(pins) != 1:
+        raise RuntimeError(f"Expected one upstream V8 pin for {url}")
+    if not path.is_file() or digest(path) != pins[0]:
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            download = Path(tmp) / path.name
+            subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--retry", "3",
+                            "-o", download, url], check=True)
+            if digest(download) != pins[0]:
+                raise RuntimeError(f"V8 checksum failed for {path.name}")
+            download.replace(path)
+    return pins[0]
 
 
-if not manifest.is_file():
-    download(manifest)
-v8.verify_release_checksum_manifest(manifest, version=version)
-checks = v8.load_checksums(manifest, {archive.name, binding.name})
-for path in (archive, binding):
-    if not v8.has_checksum(path, checks[path.name]):
-        download(path)
-    if not v8.has_checksum(path, checks[path.name]):
-        raise RuntimeError(f"V8 checksum failed for {path.name}")
+os.environ["RUSTY_V8_ARCHIVE_SHA256"] = ensure(archive)
+ensure(binding)
 os.environ["RUSTY_V8_ARCHIVE"] = str(archive)
 os.environ["RUSTY_V8_SRC_BINDING_PATH"] = str(binding)
 
@@ -73,7 +88,7 @@ adjusted = "[[package]]".join(parts).encode()
 try:
     if adjusted != original:
         lock.write_bytes(adjusted)
-    subprocess.run(["cargo", "build", "--locked", "-p", "codex-cli", "--bin", "codex",
+    subprocess.run(["cargo", "build", *(["--release"] if os.environ.get("CODEX_FORK_RELEASE")=="1" else []), "--locked", "-p", "codex-cli", "--bin", "codex",
                     "-p", "codex-exec-server-cli", "--bin", "codex-exec-server",
                     "-p", "codex-code-mode-host", "--bin", "codex-code-mode-host"], check=True)
 finally:
@@ -82,6 +97,7 @@ finally:
 PY
 cd ..
 bin="$CARGO_TARGET_DIR/debug"
+if [[ "${CODEX_FORK_RELEASE:-0}" == 1 ]]; then bin="$CARGO_TARGET_DIR/release"; fi
 python3 scripts/build_codex_package.py --target x86_64-unknown-linux-gnu \
     --package-dir "$output" --entrypoint-bin "$bin/codex" \
     --exec-server-bin "$bin/codex-exec-server" --code-mode-host-bin "$bin/codex-code-mode-host" \

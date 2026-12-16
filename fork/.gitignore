@@ -1,0 +1,13 @@
+__pycache__/
+*.sqlite*
+*.log
+*.tmp
+.venv/
+hosts.json
+peers.json
+local.json
+*.plist
+*.toml
+*.key
+*.pem
+.env

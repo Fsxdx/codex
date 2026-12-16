@@ -1,0 +1,189 @@
+"""Check a pinned candidate, wait for an idle daemon, switch, and restore on failed health."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "fleet"))
+import fleet
+
+HOME = Path.home()
+ROOT = HOME / ".local/share/codex-fork"
+CURRENT = HOME / ".codex/packages/app-server-daemon/current"
+RECEIPT = ROOT / "switch.json"
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def write(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as t:
+        t.write(data)
+        t.flush()
+        os.fsync(t.fileno())
+    os.replace(t.name, path)
+
+
+def busy():
+    with fleet.connect("local") as c:
+        cursor = None
+        seen = set()
+        while True:
+            page = c.request("thread/loaded/list", cursor=cursor, limit=100)
+            for tid in page["data"]:
+                t = fleet.meta(c, tid)
+                if t["status"]["type"] != "idle":
+                    return "active or unknown thread"
+                if (
+                    not t.get("ephemeral")
+                    and c.request("thread/queue/list", threadId=tid, limit=1)["data"]
+                ):
+                    return "queued submission"
+                if c.request("thread/backgroundTerminals/list", threadId=tid, limit=1)[
+                    "data"
+                ]:
+                    return "running terminal"
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return None
+            if cursor in seen:
+                raise RuntimeError("Repeated cursor")
+            seen.add(cursor)
+
+
+def daemon(pkg, *args):
+    return json.loads(
+        subprocess.check_output(
+            [pkg / "bin/codex", "app-server", "daemon", *args], timeout=85, text=True
+        )
+    )
+
+
+def healthy(version, sha):
+    info = daemon(CURRENT, "version")
+    if (
+        info["status"] != "running"
+        or info["appServerVersion"] != version
+        or digest(CURRENT / "bin/codex") != sha
+    ):
+        raise RuntimeError("Managed version or digest mismatch")
+    with fleet.connect("local") as c:
+        c.request("thread/list", currentAccountOnly=True, limit=1)
+        c.request("threadSection/list", limit=1)
+
+
+def desktop(pkg):
+    if sys.platform != "darwin":
+        return
+    path = HOME / "Library/LaunchAgents/local.codex-fork.cli-path.plist"
+    spec = plistlib.loads(path.read_bytes())
+    args = spec["ProgramArguments"]
+    if args[:3] != ["/bin/launchctl", "setenv", "CODEX_CLI_PATH"] or len(args) != 4:
+        raise ValueError("Unexpected launch agent")
+    args[3] = str(pkg / "bin/codex")
+    old = path.read_bytes()
+    write(path, plistlib.dumps(spec))
+    try:
+        subprocess.run(["launchctl", "setenv", "CODEX_CLI_PATH", args[3]], check=True)
+    except subprocess.CalledProcessError:
+        write(path, old)
+        raise
+
+
+def switch(pkg, version, sha):
+    if (
+        pkg.resolve() != pkg
+        or not pkg.is_relative_to(ROOT)
+        or digest(pkg / "bin/codex") != sha
+    ):
+        raise ValueError("Invalid package identity")
+    if json.loads((pkg / "codex-package.json").read_text())["version"] != version:
+        raise ValueError("Wrong package version")
+    if digest(CURRENT / "bin/codex") == sha:
+        healthy(version, sha)
+        desktop(pkg)
+        return "current"
+    if busy():
+        return "busy"
+    previous = CURRENT.resolve(strict=True)
+    old_sha = digest(previous / "bin/codex")
+    old_version = json.loads((previous / "codex-package.json").read_text())["version"]
+    backup = ROOT / ("rollback-" + old_sha[:16])
+    if not backup.exists():
+        with tempfile.TemporaryDirectory(dir=ROOT) as d:
+            shutil.copytree(previous, Path(d) / "backup", symlinks=True)
+            (Path(d) / "backup").rename(backup)
+    if digest(backup / "bin/codex") != old_sha:
+        raise RuntimeError("Invalid rollback binary")
+    record = {
+        "package": str(pkg),
+        "version": version,
+        "sha": sha,
+        "backup": str(backup),
+        "previous": old_version,
+        "old_sha": old_sha,
+    }
+
+    def mark(state):
+        write(
+            RECEIPT,
+            json.dumps(dict(record, state=state, time=int(time.time()))).encode(),
+        )
+
+    time.sleep(2)
+    if busy() or CURRENT.resolve() != previous:
+        return "busy"
+    mark("switching")
+    try:
+        daemon(pkg, "update", "--from-cli", "--yes")
+        daemon(pkg, "start")
+        healthy(version, sha)
+        time.sleep(3)
+        healthy(version, sha)
+        desktop(pkg)
+    except Exception:
+        mark("restoring")
+        daemon(backup, "update", "--from-cli", "--yes")
+        daemon(backup, "start")
+        healthy(old_version, old_sha)
+        mark("rolled_back")
+        raise
+    mark("verified")
+    return "verified"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--package", type=Path)
+    parser.add_argument("--sha")
+    parser.add_argument("--version")
+    a = parser.parse_args()
+    os.umask(0o077)
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with (ROOT / "switch.lock").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if a.check:
+            print(busy() or "idle")
+            return
+        if not (a.package and a.sha and a.version):
+            parser.error("Provide package, version and SHA256")
+        state = switch(a.package, a.version, a.sha)
+        print(state)
+        if state == "busy":
+            raise SystemExit(75)
+
+
+if __name__ == "__main__":
+    main()
