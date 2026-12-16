@@ -116,6 +116,9 @@ def switch(pkg, version, sha):
         return "current"
     if busy():
         return "busy"
+    # Do not consume the last space needed by active work or by rollback.
+    if shutil.disk_usage(ROOT).free < 3 * 1024**3:
+        return "busy"
     previous = CURRENT.resolve(strict=True)
     old_sha = digest(previous / "bin/codex")
     old_version = json.loads((previous / "codex-package.json").read_text())["version"]

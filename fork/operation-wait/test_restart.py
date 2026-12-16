@@ -1,9 +1,11 @@
 """Boot a private daemon twice against a recording loopback Responses fixture."""
 
+import errno
 import http.server
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,9 +60,28 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
 
 @contextmanager
+def scratch():
+    path = tempfile.mkdtemp(prefix="ow-", dir=os.getenv("CODEX_PROBE_TMP", "/tmp"))
+    try:
+        yield path
+    finally:
+        # A child plugin checkout can briefly outlive daemon stop.
+        for attempt in range(10):
+            try:
+                shutil.rmtree(path)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.ENOTEMPTY, errno.ENOENT) or attempt == 9:
+                    raise
+                if not Path(path).exists():
+                    break
+                time.sleep(0.3)
+
+
+@contextmanager
 def isolated():
     with (
-        tempfile.TemporaryDirectory(prefix="ow-", dir="/tmp") as tmp,
+        scratch() as tmp,
         http.server.HTTPServer(("127.0.0.1", 0), Fixture) as server,
     ):
         server.calls = []

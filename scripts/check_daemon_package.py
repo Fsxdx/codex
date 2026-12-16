@@ -18,7 +18,7 @@ def main():
     package = args.package.resolve(strict=True)
     manifest = json.loads((package / "codex-package.json").read_text())
     executable = package / "bin/codex"
-    with tempfile.TemporaryDirectory(prefix="codex-probe-", dir="/var/tmp") as temp:
+    with tempfile.TemporaryDirectory(prefix="codex-probe-", dir=os.getenv("CODEX_PROBE_TMP", "/var/tmp")) as temp:
         home = Path(temp).resolve() / ".codex"
         home.mkdir()
         env = dict(HOME=temp, CODEX_HOME=str(home), PATH=os.defpath)

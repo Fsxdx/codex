@@ -3,6 +3,11 @@ set -eu
 cd "$(dirname "$0")/../.."
 pkg=${1:?absolute path to candidate}
 py="$HOME/.local/share/codex-fleet/.venv/bin/python"
+if [[ "$(uname -s)" == Linux ]] && [[ $(df -Pk /var/tmp | awk 'END{print $4}') -lt 3145728 ]]; then
+    [[ $(df -Pk /dev/shm | awk 'END{print $4}') -gt 6291456 ]]
+    [[ "$(findmnt -no OPTIONS /dev/shm)" != *noexec* ]]
+    export CODEX_PROBE_TMP=/dev/shm
+fi
 "$py" -B -m unittest discover -s fork/fleet -q
 "$py" -B -m unittest discover -s fork/operation-wait -q
 "$py" -B fork/tests/control.py "$pkg/bin/codex"

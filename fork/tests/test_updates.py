@@ -83,3 +83,34 @@ class Releases(unittest.TestCase):
                 self.assertEqual(
                     json.loads((root / "status").read_text())["state"], "rolled_back"
                 )
+
+    def test_patch_moves_to_clean_tag_and_preserves_upstream(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            src = root / "seed"
+            src.mkdir()
+            g = update.git
+            g(src, "init", "-b", "main")
+            g(src, "config", "user.name", "Fixture")
+            g(src, "config", "user.email", "fixture@example.org")
+            (src / "history").write_text("v1\n")
+            g(src, "add", "history")
+            g(src, "commit", "-m", "base")
+            g(src, "tag", "rust-v0.1.0")
+            (src / "upstream").write_text("stable\n")
+            g(src, "add", "upstream")
+            g(src, "commit", "-m", "stable")
+            g(src, "tag", "rust-v0.2.0")
+            pin = g(src, "rev-parse", "rust-v0.2.0")
+            g(src, "switch", "-c", "fork/0.1.0", "rust-v0.1.0")
+            (src / "history").write_text("watch\n")
+            (src / "helper").write_text("fleet\n")
+            g(src, "add", "history", "helper")
+            g(src, "commit", "-m", "fork")
+            dest = root / "output"
+            with patch.object(update, "UPSTREAM", src.as_uri()):
+                update.port(src, "rust-v0.1.0", "rust-v0.2.0", pin, dest)
+            self.assertEqual((dest / "history").read_text(), "watch\n")
+            self.assertEqual((dest / "upstream").read_text(), "stable\n")
+            self.assertEqual((dest / "helper").read_text(), "fleet\n")
+            self.assertFalse((src / "upstream").exists())
