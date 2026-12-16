@@ -84,6 +84,7 @@ def main():
         else [
             "fleet.py",
             "desktop.py",
+            "thread_tools.py",
             "hub.py",
             "launch.py",
             "server.py",
@@ -112,6 +113,7 @@ def main():
         for f in sorted(path.iterdir(), key=lambda f: f.name == entry):
             if f.is_file():
                 updated |= write(DEST / f.name, f.read_bytes())
+    addition = ""
     if not mcp:
         addition = f"""
 [mcp_servers.codex_fleet]
@@ -125,10 +127,20 @@ approval_mode = "approve"
 [mcp_servers.codex_fleet.tools.create_thread]
 approval_mode = "prompt"
 """
+    if not a.peer:
+        for tool in ("delete_thread", "create_side_chat"):
+            if tool not in (mcp or {}).get("tools", {}):
+                addition += f'\n[mcp_servers.codex_fleet.tools.{tool}]\napproval_mode = "prompt"\n'
+    if addition:
         after = before + addition.encode()
         parsed = tomllib.loads(after.decode())
-        del parsed["mcp_servers"]["codex_fleet"]
-        original.setdefault("mcp_servers", {})
+        if mcp:
+            for tool in ("delete_thread", "create_side_chat"):
+                if tool not in mcp.get("tools", {}):
+                    mcp.setdefault("tools", {})[tool] = {"approval_mode": "prompt"}
+        else:
+            del parsed["mcp_servers"]["codex_fleet"]
+            original.setdefault("mcp_servers", {})
         if parsed != original or cfg.read_bytes() != before:
             raise RuntimeError("Configuration changed, review before retrying")
         write(cfg, after)

@@ -161,13 +161,14 @@ def client(home):
         yield call
 
 
-def start(home):
+def start(home, **options):
     with client(home) as rpc:
         tid = rpc(
             "thread/start",
             cwd=str(home),
             approvalPolicy="on-request",
             sandbox="workspace-write",
+            **options,
         )["thread"]["id"]
         rpc("turn/start", threadId=tid, input=[{"type": "text", "text": "test"}])
         for _ in range(90):

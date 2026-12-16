@@ -2,6 +2,10 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-16 · Optional controller chat tools, isolated branch
+
+Verified attached chats, deletion of disposable chats and selected text previews over MCP against the bundled macOS 0.178.0-alpha.5 CLI and the fork at 0.178.0. On the fork, a separate stdio owner kept its parent chat and could open a newly released side chat. No live Desktop UI or Linux rollout was tested for this change. Native sharing and the built-in MCP trust decision remain with Desktop.
+
 ## 2026-12-16 · Read YT operation results in both provider formats
 
 The YT provider can return an operation as a JSON string containing serialized JSON. A completed operation previously produced a check error. The initial check and recovery now accept either format and validate the operation ID and state. A malformed response or a different ID still fails the check.

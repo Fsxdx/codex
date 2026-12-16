@@ -64,6 +64,14 @@ For an opted-in Mac, the background daemon and the Desktop stdio server share th
 
 On an opted-in Mac, a task for an unloaded chat waits up to the admission deadline for Desktop. If the owner remains unavailable the task is rejected. A note for such a chat fails immediately. A thread already running on the daemon stays there. Never unlink writer locks or terminate open terminals to force a handover. During transition from the older Desktop build, stored results wait for a full Desktop relaunch. Ordinary native waits still wake their owning process directly.
 
+## Desktop compatibility
+
+OpenAI ships the application, windows, menus and native sharing. The fork supplies the CLI selected by Desktop. The optional [controller tools](fleet/thread_tools.py) use app-server RPCs without changing Desktop, its trust checks or the private socket. A signed app can reject an independently built CLI for the built-in MCP. Fleet exposes only a subset of those actions.
+
+A side chat is a saved attached fork. The controller checks the parent writer, verifies the returned relationship and releases the new chat for Desktop. An existing Desktop writer retains control. A deletion preview is local to one MCP process and expires after five minutes. Recheck account, identity, metadata, children, waits and ownership before consuming the deletion request. These checks and the upstream deletion are separate RPCs. A concurrent change is still possible. Archived chats cannot be queried for queued input.
+
+Check the bundled and candidate CLIs separately after each Desktop release. A passing daemon probe cannot establish that the GUI, signature policy or every Desktop integration still works. If incompatible, keep the affected integration off. To restore the bundled CLI, drain active Mac operations, disable the launch override and any service restoring it, quit fully and relaunch. Check the actual executable and built-in MCP. Recheck wake and delivery separately before relying on them.
+
 ## Upgrade boundaries
 
 1. Port changes from the previous verified source to a stable upstream Rust tag. Review unresolved conflicts. Keep machine configuration out of the patch.

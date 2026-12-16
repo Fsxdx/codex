@@ -6,6 +6,25 @@ For an existing conversation, `send_message_to_thread` defaults to a passive not
 
 Use Python 3.11 or newer. Keep all hostnames, workspace paths, service addresses, credentials, device names, databases and receipts outside the repository. The CLI reports the upstream version. Use the commit and executable SHA-256 to distinguish packages.
 
+## Optional chat controls on this branch
+
+Only the controller registers these tools. Use the native app for chats it already owns. The installer defaults side chat creation and permanent deletion to prompting unless a tool setting already exists.
+
+- Use `create_side_chat` on a saved paginated main chat. Check `list_side_chats` before retrying an uncertain result.
+- Prefer archive. Only on explicit user request, inspect `preview_thread_deletion` and confirm the exact host and ID before `delete_thread`. A preview is single-use. A saved chat with children cannot be deleted here.
+- `prepare_thread_share` returns the text of selected completed exchanges. Review sensitive content before any separate authorized disclosure. It creates no link or external access.
+
+Run from the repository root with a Fleet Python environment. These tests use disposable profiles. Pass the actual candidate CLI as `CANDIDATE`.
+
+```bash
+py="$HOME/.local/share/codex-fleet/.venv/bin/python"
+"$py" -B fork/tests/control.py /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex
+"$py" -B fork/tests/control.py "${CANDIDATE:?set the candidate CLI path}"
+"$py" -B fork/tests/desktop_fleet.py "$CANDIDATE"
+```
+
+Check the actual Desktop separately before rollout. Confirm an existing chat opens and accepts input, and verify the tool inventory, pending waits and delivery to the original chat.
+
 ## Fleet and operation-wait
 
 Copy `config.example.json` outside this checkout, set private permissions, and edit the controller's SSH aliases, peer allowlist and workspace roots. Use preconfigured SSH keys with verified host keys. Each user needs a running Codex daemon, an existing Codex config, Python with venv and the permissions to use its own account. A peer can request visible chat text on another allowed destination via the controller. Only enroll machines trusted to do that. Keep the controller online for peer traffic.

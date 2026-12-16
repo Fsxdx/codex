@@ -8,6 +8,7 @@ from typing import Literal
 import desktop
 import fleet
 import hub
+import thread_tools
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
@@ -135,6 +136,7 @@ async def wait_for_turn(
 
 
 desktop.register(mcp, READ, WRITE)
+thread_tools.register(mcp, READ, WRITE, desktop.name)
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")

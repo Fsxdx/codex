@@ -3,7 +3,9 @@
 import asyncio
 import json
 import shutil
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
@@ -17,7 +19,7 @@ import test_restart as fixture
 async def run(binary):
     fixture.BINARY = Path(binary).resolve()
     with fixture.isolated() as (home, calls, _daemon, env):
-        tid = fixture.start(home)
+        tid = fixture.start(home, historyMode="paginated")
         path = home / "fleet"
         shutil.copytree(
             ROOT / "fleet",
@@ -66,6 +68,66 @@ async def run(binary):
             assert fork != tid and "test" in str(
                 await tool("read_thread", thread_id=fork)
             )
+
+            async def fail(op, **kw):
+                result = await m.call_tool(op, dict(host="local", **kw))
+                assert result.isError, op
+                print("blocked", op, flush=True)
+
+            listed = {t.name: t for t in (await m.list_tools()).tools}
+            assert listed["delete_thread"].annotations.destructiveHint
+            turn = (await tool("read_thread", thread_id=tid))["turns"][0]["turn_id"]
+            share = await tool("prepare_thread_share", thread_id=tid, turn_ids=[turn])
+            assert share == {
+                "published": False,
+                "text_only": True,
+                "exchanges": [{"user": "test", "assistant": "done"}],
+            }, share
+            await fail("prepare_thread_share", thread_id=tid, turn_ids=[tid])
+            side = await tool(
+                "create_side_chat", thread_id=tid, title="side", last_turn_id=turn
+            )
+            child = side["thread_id"]
+            assert side["released"] and child != tid and side["parent_id"] == tid, side
+            children = (await tool("list_side_chats", thread_id=tid))["threads"]
+            assert (
+                len(children) == 1
+                and children[0]["thread_id"] == child
+                and children[0]["title"] == "side"
+            ), children
+            assert child not in str(await tool("list_threads"))
+            await fail("preview_thread_deletion", thread_id=tid)
+            # A wait can start between preview and confirmation.
+            initial = await tool("preview_thread_deletion", thread_id=child)
+            db = home / ".local/state/codex-operation-wait/watches.sqlite3"
+            db.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("CREATE TABLE watches(tid TEXT, state TEXT)")
+                conn.execute("INSERT INTO watches VALUES (?, 'running')", (child,))
+                conn.commit()
+                await fail(
+                    "delete_thread", thread_id=child, preview_id=initial["preview_id"]
+                )
+                await fail("preview_thread_deletion", thread_id=child)
+                conn.execute(
+                    "UPDATE watches SET state='delivered' WHERE tid=?", (child,)
+                )
+                conn.commit()
+            preview = await tool("preview_thread_deletion", thread_id=child)
+            await fail("delete_thread", thread_id=tid, preview_id=preview["preview_id"])
+            await fail(
+                "delete_thread", thread_id=child, preview_id=preview["preview_id"]
+            )
+            preview = await tool("preview_thread_deletion", thread_id=child)
+            result = await tool(
+                "delete_thread", thread_id=child, preview_id=preview["preview_id"]
+            )
+            assert (
+                result["deleted"]
+                and not (await tool("list_side_chats", thread_id=tid))["threads"]
+            )
+            await fail("read_thread", thread_id=child)
+            assert "test" in str(await tool("read_thread", thread_id=tid))
             await tool("set_thread_speed", thread_id=tid, fast=False)
             sec = (await tool("create_sidebar_section", title="section"))["section"][
                 "id"
@@ -102,6 +164,15 @@ async def run(binary):
             assert fork in str(await tool("list_threads", archived=True))
             await tool("set_thread_archived", thread_id=fork, archived=False)
             assert fork in str(await tool("list_threads"))
+            await tool("set_thread_archived", thread_id=fork, archived=True)
+            preview = await tool("preview_thread_deletion", thread_id=fork)
+            assert preview["archived"]
+            result = await tool(
+                "delete_thread", thread_id=fork, preview_id=preview["preview_id"]
+            )
+            assert result["deleted"] and fork not in str(
+                await tool("list_threads", archived=True)
+            )
             assert len(calls) == 1, "control ops started an unexpected model turn"
             row = await tool(
                 "create_thread",

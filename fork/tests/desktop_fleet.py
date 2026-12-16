@@ -16,6 +16,8 @@ from passive_note import fixture, fleet, hub
 
 
 def run(binary):
+    import thread_tools
+
     fixture.BINARY = Path(binary).absolute()
     entered, release = threading.Event(), threading.Event()
     marker = uuid.uuid4().hex
@@ -171,6 +173,7 @@ def run(binary):
             tid = rpc(
                 2,
                 "thread/start",
+                historyMode="paginated",
                 cwd=str(home),
                 sandbox="workspace-write",
                 approvalPolicy="on-request",
@@ -181,6 +184,15 @@ def run(binary):
             assert fleet.other_writer(
                 "local", {"id": tid, "status": {"type": "notLoaded"}}
             )
+            with fleet.connect("local") as api:
+                try:
+                    thread_tools.side_chat(api, "local", tid, "blocked", None)
+                except ValueError as exc:
+                    assert "another app" in str(exc)
+                else:
+                    raise AssertionError("Desktop writer was not respected")
+            assert not rpc(110, "thread/list", attachedToThreadId=tid, limit=1)["data"]
+            print("PASS open Desktop parent remains untouched", flush=True)
             req = {
                 "op": "continue",
                 "mode": "task",
@@ -279,6 +291,30 @@ def run(binary):
             print(
                 "PASS closed Desktop defers recovery, same session opens, single wake, no daemon writer"
             )
+            # Create an attached fork of a separate saved thread on the
+            # daemon and immediately open that child from Desktop.
+            main = fixture.start(home, historyMode="paginated")
+            with fleet.connect("local") as api:
+                child = thread_tools.side_chat(api, "local", main, "separate", None)
+            assert child.get("released"), child
+            sid = child["thread_id"]
+            rows = rpc(
+                111,
+                "thread/list",
+                currentAccountOnly=True,
+                attachedToThreadId=main,
+                limit=10,
+            )["data"]
+            assert any(
+                row["id"] == sid and row["name"] == "separate" for row in rows
+            ), rows
+            opened = rpc(112, "thread/resume", threadId=sid, excludeTurns=True)[
+                "thread"
+            ]
+            assert (
+                opened["attachedToThreadId"] == main and opened["forkedFromId"] == main
+            )
+            print("PASS attached side chat opens on stdio", flush=True)
         finally:
             release.set()
             p.stdin.close()
