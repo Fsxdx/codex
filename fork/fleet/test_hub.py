@@ -30,6 +30,7 @@ class Messaging(TestCase):
         self.addCleanup(self.conn.stop)
         self.req = {
             "op": "send",
+            "mode": "task",
             "thread_id": self.tid,
             "message": "hello",
             "message_id": str(uuid.uuid4()),
@@ -110,6 +111,21 @@ class Messaging(TestCase):
         self.assertEqual(
             hub.route("mac", {"op": "wait", "message_id": x["message_id"]})["status"],
             "queued",
+        )
+
+    def test_no_visible_fallback_after_lost_note_ack(self):
+        def disconnect(method, **params):
+            if method == "thread/inject_items":
+                raise ConnectionError("lost reply")
+            return self.fake(method, **params)
+
+        self.c.request.side_effect = disconnect
+        req = dict(self.req, op="note", mode="note")
+        self.assertEqual(hub.route("east", req)["status"], "note_unknown")
+        self.assertEqual(hub.route("east", req)["status"], "note_unknown")
+        self.assertEqual(
+            [x.args[0] for x in self.c.request.call_args_list],
+            ["thread/read", "thread/inject_items"],
         )
 
     def test_scope(self):

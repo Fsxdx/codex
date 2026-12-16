@@ -15,10 +15,12 @@ import hub
 peer_program = """
 import asyncio,json,peer,sys
 async def check():
-    dst,tid,msg=json.loads(sys.argv[1])
+    dst,tid,msg,note=json.loads(sys.argv[1])
     history=json.loads(await peer.read_thread(dst,tid))
     assert history.get("thread_id")==tid and history["turns"], history.get("error")
-    result=json.loads(await peer.send_message_to_thread(dst,tid,msg,wait_seconds=35))
+    status=json.loads(await peer.send_message_to_thread(dst,tid,note))
+    assert status.get("status")=="noted" and not status.get("turn_id"),status
+    result=json.loads(await peer.send_message_to_thread(dst,tid,msg,wait_seconds=35,mode="task"))
     if result.get("status") in ("queued","submitted","inProgress"):
         result=json.loads(await peer.wait_for_reply(result["message_id"],35))
     print(json.dumps(result))
@@ -49,12 +51,25 @@ def run(peers):
         src, dst = pair
         token = uuid.uuid4().hex[:8]
         tid = chats[dst]
+        note = "Transport check " + uuid.uuid4().hex
+        before = fleet.history(dst, tid, 8, None)["turns"]
         if src == "local":
-            assert fleet.history(dst, tid, 1, None)["turns"]
+            status = hub.route(
+                "mac",
+                {
+                    "op": "note",
+                    "host": dst,
+                    "thread_id": tid,
+                    "message": note,
+                    "message_id": str(uuid.uuid4()),
+                },
+            )
+            assert status["status"] == "noted" and not status.get("turn_id"), status
             r = hub.route(
                 "mac",
                 {
                     "op": "send",
+                    "mode": "task",
                     "host": dst,
                     "thread_id": tid,
                     "message": message(token),
@@ -69,7 +84,9 @@ def run(peers):
         else:
             import shlex
 
-            q = json.dumps(["mac" if dst == "local" else dst, tid, message(token)])
+            q = json.dumps(
+                ["mac" if dst == "local" else dst, tid, message(token), note]
+            )
             command = (
                 "cd ~/.local/share/codex-fleet && .venv/bin/python -E -s -B - "
                 + shlex.quote(q)
@@ -87,12 +104,16 @@ def run(peers):
             "error"
         )
 
+        after = fleet.history(dst, tid, 8, None)["turns"]
+        assert len(after) == len(before) + 1 and note not in str(after)
+        assert after[0]["turn_id"] == r["turn_id"]
+
     try:
         with concurrent.futures.ThreadPoolExecutor(3) as pool:
             list(pool.map(start, hosts))
             for n in (1, 2):
                 list(pool.map(send, zip(hosts, hosts[n:] + hosts[:n], strict=True)))
-        print("PASS six routes, exact replies")
+        print("PASS six routes, silent notes, exact task replies")
     finally:
         for host, tid in chats.items():
             with fleet.connect(host) as c:

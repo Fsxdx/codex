@@ -10,6 +10,7 @@ if [[ "$(uname -s)" == Linux ]] && [[ $(df -Pk /var/tmp | awk 'END{print $4}') -
 fi
 "$py" -B -m unittest discover -s fork/fleet -q
 "$py" -B -m unittest discover -s fork/operation-wait -q
+"$py" -B fork/tests/passive_note.py "$pkg/bin/codex"
 "$py" -B fork/tests/control.py "$pkg/bin/codex"
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex"
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex" native live

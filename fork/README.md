@@ -1,5 +1,9 @@
 # Codex fork tools
 
+[Design and event flow](DESIGN.md) · [Change log](CHANGELOG.md)
+
+For an existing conversation, `send_message_to_thread` defaults to a passive note. A `noted` receipt means context was accepted. No reply is expected. For a real delegation requiring a visible turn, specify `mode="task"` and follow the receipt. Never send routine status or an extra acknowledgement.
+
 Use Python 3.11 or newer. Keep all hostnames, workspace paths, service addresses, credentials, device names, databases and receipts outside the repository. The CLI reports the upstream version. Use the commit and executable SHA-256 to distinguish packages.
 
 ## Fleet and operation-wait
