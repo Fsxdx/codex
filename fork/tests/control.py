@@ -53,6 +53,15 @@ async def run(binary):
             await tool("set_thread_title", thread_id=tid, title="fleet test")
             assert (await tool("read_thread", thread_id=tid))["title"] == "fleet test"
             await tool("read_thread_terminal", thread_id=tid)
+            state = (await tool("read_thread", thread_id=tid))["read_state"]
+            if state:
+                result = await tool(
+                    "set_thread_read_state",
+                    thread_id=tid,
+                    read=False,
+                    revision=state["revision"],
+                )
+                assert result["readState"]["firstUnread"]
             fork = (await tool("fork_thread", thread_id=tid))["thread_id"]
             assert fork != tid and "test" in str(
                 await tool("read_thread", thread_id=fork)
@@ -64,6 +73,7 @@ async def run(binary):
             await tool("rename_sidebar_section", section_id=sec, title="edited")
             assert "edited" in str(await tool("list_sidebar_sections"))
             await tool("move_thread_to_sidebar_section", thread_id=tid, section_id=sec)
+            assert (await tool("read_thread", thread_id=tid))["section_id"] == sec
             await tool("move_thread_to_sidebar_section", thread_id=tid, section_id=None)
             await tool("delete_sidebar_section", section_id=sec)
             proj = (await tool("create_project", title="project"))["project"]["id"]
@@ -71,6 +81,7 @@ async def run(binary):
             assert "after" in str(await tool("list_projects"))
             await tool("reorder_sidebar_projects", project_id=proj)
             await tool("move_thread_to_project", thread_id=tid, project_id=proj)
+            assert (await tool("read_thread", thread_id=tid))["project_id"] == proj
             await tool(
                 "attach_pull_request",
                 thread_id=tid,

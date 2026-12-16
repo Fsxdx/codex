@@ -148,7 +148,8 @@ def connect(host):
 
 
 def meta(c, tid):
-    t = c.request("thread/read", threadId=check_id(tid), includeTurns=False)["thread"]
+    response = c.request("thread/read", threadId=check_id(tid), includeTurns=False)
+    t = {**response["thread"], "readState": response.get("readState")}
     if t["id"] != tid:
         raise RPCError("Thread ID mismatch")
     return t
@@ -178,7 +179,9 @@ def brief(t):
         "updated": t.get("updatedAt"),
         "read_state": t.get("readState"),
         "project_id": t.get("projectId"),
-        "section_id": t.get("sectionId"),
+        "section_id": (t.get("section") or {}).get("id")
+        if isinstance(t.get("section"), dict)
+        else t.get("sectionId"),
     }
 
 
@@ -230,7 +233,10 @@ def threads(host, search, limit, cursor, archived):
         )
         return {
             "host": host,
-            "threads": [brief(t) for t in r["data"]],
+            "threads": [
+                brief({**t, "readState": (r.get("readStates") or {}).get(t["id"])})
+                for t in r["data"]
+            ],
             "next_cursor": r.get("nextCursor"),
         }
 
