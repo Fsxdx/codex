@@ -68,7 +68,7 @@ def run(peers):
             r = hub.route(
                 "mac",
                 {
-                    "op": "send",
+                    "op": "delegate",
                     "mode": "task",
                     "host": dst,
                     "thread_id": tid,
@@ -105,8 +105,9 @@ def run(peers):
         )
 
         after = fleet.history(dst, tid, 8, None)["turns"]
-        assert len(after) == len(before) + 1 and note not in str(after)
-        assert after[0]["turn_id"] == r["turn_id"]
+        assert after == before and r.get("context_updated") is True, r.get("status")
+        with fleet.connect(dst) as c:
+            assert not c.request("thread/queue/list", threadId=tid, limit=1)["data"]
 
     try:
         with concurrent.futures.ThreadPoolExecutor(3) as pool:

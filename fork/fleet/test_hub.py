@@ -1,3 +1,4 @@
+import sqlite3
 import uuid
 from contextlib import nullcontext
 from pathlib import Path
@@ -40,77 +41,135 @@ class Messaging(TestCase):
     def fake(self, method, **kwargs):
         if method == "thread/read":
             return {"thread": {"id": self.tid, "status": {"type": "idle"}}}
-        if method == "thread/queue/add":
+        if method == "thread/fork":
+            return {
+                "thread": {
+                    "id": str(uuid.uuid4()),
+                    "status": {"type": "idle"},
+                    "forkedFromId": self.tid,
+                    "ephemeral": True,
+                }
+            }
+        if method == "turn/start":
+            turn = str(uuid.uuid4())
+
+            def done(tid, turn, text):
+                return {
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": tid,
+                        "turn": {
+                            "id": turn,
+                            "status": "completed",
+                            "items": [{"type": "agentMessage", "text": text}],
+                        },
+                    },
+                }
+
+            self.c.events.extend(
+                [
+                    {
+                        "id": 7,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": self.tid, "turnId": str(uuid.uuid4())},
+                    },
+                    {
+                        "id": 6,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {
+                            "threadId": kwargs["threadId"],
+                            "turnId": str(uuid.uuid4()),
+                        },
+                    },
+                    done(self.tid, turn, "wrong chat"),
+                    done(kwargs["threadId"], str(uuid.uuid4()), "wrong turn"),
+                    done(kwargs["threadId"], turn, kwargs["clientUserMessageId"]),
+                ]
+            )
+            return {"turn": {"id": turn}}
+        if method in ("thread/unsubscribe", "thread/inject_items", "turn/interrupt"):
             return {}
-        if method == "thread/turns/list":
-            return {"data": []}
         raise AssertionError(method)
 
-    def test_isolation_and_repeat(self):
+    def test_exact_reply_and_receipt_ownership(self):
         self.c.request.side_effect = self.fake
-        x = hub.route("east", self.req)
-        self.assertEqual(x["status"], "queued")
-        hub.route("east", self.req)
-        with self.assertRaises(ValueError):
-            hub.route("west", {"op": "wait", "message_id": x["message_id"]})
-        self.assertEqual(
-            [a.args[0] for a in self.c.request.call_args_list].count(
-                "thread/queue/add"
-            ),
-            1,
-        )
-
-    def test_no_shared_turn(self):
-        self.c.request.side_effect = self.fake
-        for h in ["west", "east"]:
-            x = hub.route(h, dict(self.req, message_id=str(uuid.uuid4())))
-            self.assertEqual(x["status"], "queued")
-        calls = [
-            a.kwargs["clientUserMessageId"]
+        for source, dst in [("east", "mac"), ("mac", "east")]:
+            req = dict(self.req, host=dst, message_id=str(uuid.uuid4()), seconds=4)
+            x = hub.route(source, req)
+            self.assertEqual(x["status"], "completed", x)
+            self.assertEqual(x["agent"], req["message_id"])
+            self.assertEqual(hub.route(source, req), x)
+            with self.assertRaises(ValueError):
+                hub.route(
+                    "west",
+                    {"op": "wait", "source": source, "message_id": x["message_id"]},
+                )
+        children = [
+            a.kwargs["threadId"]
             for a in self.c.request.call_args_list
-            if a.args[0] == "thread/queue/add"
+            if a.args[0] == "turn/start"
         ]
-        self.assertEqual(len(set(calls)), 2)
-
-    def test_exact_reply(self):
-        self.c.request.side_effect = self.fake
-        x = hub.route("east", self.req)
-        self.c.request.side_effect = None
-
-        def entry(mid, body):
-            return {
-                "id": str(uuid.uuid4()),
-                "status": "completed",
-                "items": [
-                    {"type": "userMessage", "clientId": mid, "content": []},
-                    {"type": "agentMessage", "text": body},
-                ],
-            }
-
-        self.c.request.return_value = {
-            "data": [entry("other", "wrong"), entry(x["message_id"], "mine")]
-        }
-        self.assertEqual(
-            hub.route("east", {"op": "wait", "message_id": x["message_id"]})["agent"],
-            "mine",
-        )
-
-    def test_mac_uses_queue_and_peer_cannot_claim_mac(self):
-        self.c.request.side_effect = self.fake
-        x = hub.route("mac", dict(self.req, host="east"))
-        self.assertEqual(x["status"], "queued")
-        with self.assertRaises(ValueError):
-            hub.route(
-                "west", {"op": "wait", "source": "mac", "message_id": x["message_id"]}
-            )
+        self.assertEqual(len(children), 2)
+        self.assertEqual(len(set(children)), 2)
+        self.assertNotIn(self.tid, children)
         with self.assertRaises(ValueError):
             hub.route("east", dict(self.req, host="local", source="mac"))
-        req = self.c.request.call_args
-        self.assertEqual(req.args[0], "thread/queue/add")
-        self.assertIn("Fleet · mac", req.kwargs["input"][0]["text"])
+
+    def test_approval_stops_only_the_fork(self):
+        def approval(method, **params):
+            if method == "turn/start":
+                self.c.events.append(
+                    {"id": 8, "method": "item/commandExecution/requestApproval"}
+                )
+            return self.fake(method, **params)
+
+        self.c.request.side_effect = approval
+        result = hub.route("east", dict(self.req, seconds=4))
+        self.assertEqual(result["status"], "needs_input")
+        targets = [
+            a.kwargs["threadId"]
+            for a in self.c.request.call_args_list
+            if a.args[0] == "turn/interrupt"
+        ]
+        self.assertEqual(len(targets), 1)
+        self.assertNotIn(self.tid, targets)
+
+    def test_stale_client_cannot_reopen_visible_queue(self):
+        for tid in (self.tid, None):
+            mid = str(uuid.uuid4())
+            with hub.db() as con:
+                con.execute(
+                    "INSERT INTO receipts VALUES (?,?,?,?,?,?,?)",
+                    (mid, "mac", "east", tid, None, "pending", 1),
+                )
+            if tid:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    hub.update(mid, self.tid, None, "delivery_unknown")
+            else:
+                hub.update(mid, self.tid, None, "delivery_unknown")
+                self.assertEqual(hub.receipt("mac", mid)["state"], "delivery_unknown")
+
+    def test_legacy_task_receipt_still_resolves(self):
+        mid = self.req["message_id"]
+        with hub.db() as con:
+            con.execute(
+                "INSERT INTO receipts VALUES (?,?,?,?,?,?,?)",
+                (mid, "east", "mac", self.tid, None, "queued", 1),
+            )
+        self.c.request.return_value = {
+            "data": [
+                {
+                    "id": str(uuid.uuid4()),
+                    "status": "completed",
+                    "items": [
+                        {"type": "userMessage", "clientId": mid, "content": []},
+                        {"type": "agentMessage", "text": "old reply"},
+                    ],
+                }
+            ]
+        }
         self.assertEqual(
-            hub.route("mac", {"op": "wait", "message_id": x["message_id"]})["status"],
-            "queued",
+            hub.route("east", {"op": "wait", "message_id": mid})["agent"], "old reply"
         )
 
     def test_no_visible_fallback_after_lost_note_ack(self):

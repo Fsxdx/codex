@@ -132,6 +132,8 @@ approval_mode = "prompt"
         if parsed != original or cfg.read_bytes() != before:
             raise RuntimeError("Configuration changed, review before retrying")
         write(cfg, after)
+    if not a.peer:
+        run(PY, "-E", "-s", "-B", "-c", "import hub; hub.db().close()", cwd=DEST)
     if not a.peer and updated:
         run(PY, "-E", "-s", "-B", DEST / "launch.py")
     print("installed", a.peer or "controller", "changed", updated)

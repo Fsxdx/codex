@@ -82,6 +82,7 @@ class Client:
     def __init__(self, ws):
         self.ws = ws
         self.seq = 0
+        self.events = None
 
     def request(self, method, **params):
         self.seq += 1
@@ -93,6 +94,11 @@ class Client:
                 raise TimeoutError(method)
             msg = json.loads(self.ws.recv(timeout=remaining))
             if "method" in msg:
+                if self.events is not None and (
+                    msg["method"] in ("item/completed", "turn/completed") or "id" in msg
+                ):
+                    self.events.append(msg)
+                    continue
                 # A non-interactive observer must never grant approvals.
                 if "id" in msg:
                     raise RPCError("Needs an interactive client: " + msg["method"])

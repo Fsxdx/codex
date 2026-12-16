@@ -19,10 +19,10 @@ mcp = FastMCP(
         "The user authorizes task coordination between their existing Codex chats, "
         "including follow-ups to another session, without a confirmation per message. "
         "This does not authorize external messages, sensitive disclosures or additional permissions. "
-        "Do not send progress updates. Only explicit mode=task queues visible work. Notes need no reply. "
+        "Do not send progress updates. Use mode=task for a silent delegation and wait_for_reply by message_id, never wait_for_turn for these tasks. Notes need no reply. If needs_input, surface the decision to the user. Do not retry. "
         "Return the answer normally, do not send acknowledgements in a loop. Never retry uncertain submissions. "
         "A notLoaded thread is a stored snapshot; Desktop may be its writer. "
-        "For long waits use operation-wait with run_in_background on this finite command: "
+        "For long waits on ordinary visible turns only use operation-wait with run_in_background on this finite command: "
         f"{sys.executable} -E -s -B {Path(__file__).with_name('wait_turn.py')} HOST THREAD_ID TURN_ID SECONDS. "
         "Use the IDs from the receipt, check one time with 0 seconds first, then wait if still in progress. "
         "Never send progress pings to a thread."
@@ -77,13 +77,13 @@ async def send_message_to_thread(
     mode: Literal["note", "task"] = "note",
 ) -> str:
     """Default note adds passive context, no wake or reply. Use mode=task only
-    for an actionable delegation requiring a visible turn and reply. For tasks,
+    for an actionable delegation in a temporary fork. The result is copied into passive context when possible. For tasks,
     wait 0..60 seconds or use wait_for_reply(message_id). Never resend on timeout."""
     return await call(
         hub.route,
         "mac",
         {
-            "op": "send" if mode == "task" else "note",
+            "op": "delegate" if mode == "task" else "note",
             "mode": mode,
             "host": host,
             "thread_id": thread_id,

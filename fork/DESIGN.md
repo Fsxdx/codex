@@ -16,7 +16,9 @@ flowchart LR
     H -->|Receipt| R[(Local SQLite)]
     H -->|Local socket or SSH proxy| A[Target app-server]
     A --> N[Passive context]
-    A --> T[Visible task]
+    A --> T[Ephemeral fork]
+    T -->|Final answer| R
+    T -->|Best effort| N
     W[Wait recovery] -->|Completed operation| A
 ```
 
@@ -27,7 +29,7 @@ The [hub](fleet/hub.py) derives the peer identity from its SSH channel. The [rel
 | Intent | Transport | What the recipient sees | How the caller finishes |
 | --- | --- | --- | --- |
 | Share a changed artifact or result | Default `mode="note"` | Model context on subsequent input, no new user turn | Receipt `noted`, no reply |
-| Delegate a concrete action | Explicit `mode="task"` | A visible queued task with the source label | `wait_for_reply` by message ID |
+| Delegate a concrete action | Explicit `mode="task"` | Passive result when the source accepts context | `wait_for_reply` by message ID |
 | Create a new chat | `create_thread` | Initial visible task | Follow the returned IDs |
 | Resume an operation | Native command completion or [recovery](operation-wait/recovery.py) | Tool result in the originating thread | Check the underlying result |
 
@@ -39,10 +41,20 @@ A note uses `thread/inject_items` with an `agent_message` and explicit `retentio
 
 An old peer omitting the mode gets a note at an updated hub. New peers use a separate note operation so an old hub rejects it. A Mac client with an old in-process hub needs a fresh MCP process. A conflicting writer can prevent delivery. A rejected or ambiguous note never falls back to the visible queue.
 
+### Delegation without a visible turn
+
+The hub validates the parent ID, resumes it when available and requests an ephemeral `thread/fork` with inherited settings. A worker checks the fork identity, starts only that fork and reads the final response for the matching thread and turn. Commentary stays out of the reply. The worker unsubscribes and sends one passive summary to the parent. There is no `thread/queue/add` fallback. A separate `create_thread` explicitly creates a visible chat.
+
+- The fork sees a snapshot. Later changes, pending actions and open terminal handles do not move to it. File changes can still affect the same workspace. Avoid overlapping edits.
+- If another application owns the parent, the worker requests a read-only snapshot. The receipt reports `snapshot_only` and `context_updated` independently. Failed context delivery never reruns a task.
+- An interactive request in the worker stops its turn and returns `needs_input`. The caller must surface the decision. Fleet never grants a permission. A request targeting a different thread or turn cannot interrupt this one.
+- The controller accepts four concurrent tasks per process. Excess requests are rejected before execution. A lost worker can leave an unknown result. Check effects before retrying.
+- The local receipt database stores the final answer for retrieval by the originating machine. Results expire after seven days and are pruned on subsequent submissions. A cached Mac client attempting the previous visible queue path is rejected before transmission. Reload that client to use silent tasks.
+
 ### Delivery and recovery
 
 - The hub reserves a unique message ID before submission. Only the originating machine can query that receipt. Replaying the same ID returns the receipt. A new tool invocation creates a new ID.
-- A task is matched by its client message ID, then its turn ID. Concurrent tasks cannot claim the last answer in a chat. A missing acknowledgement requires inspection before resubmission.
+- Use `wait_for_reply(message_id)` for a task. The returned turn ID belongs to an ephemeral worker. Legacy receipts retain client message ID matching. Concurrent tasks cannot claim the last answer in a chat. A missing acknowledgement requires inspection before resubmission.
 - A note has no turn ID. A lost acknowledgement can leave `note_unknown`. Do not automatically create another message.
 - Durable waits store a local operation identity and deadline. Recovery checks the saved result and thread ownership before resuming delivery. It never reruns an arbitrary user command. A new task and a recovered result use separate paths.
 
@@ -60,7 +72,7 @@ The Fleet tools expose app-server features through MCP. Desktop-only UI, live PT
 | Risk | Check |
 | --- | --- |
 | A status looks like user input or starts a model turn | One initial model request, no new visible turn, exactly one note in the next request after restart |
-| A delayed response is misattributed | Distinct receipt IDs and exact task replies on [all six routes](tests/routes.py) |
+| A delayed response is misattributed | Unchanged history, empty queues and exact task replies on [all six routes](tests/routes.py) |
 | A lost acknowledgement produces duplicate work | Repeat the same ID and confirm no second submission |
 | A release interrupts work | Verify busy deferral, isolated rollback and running executable identity |
 

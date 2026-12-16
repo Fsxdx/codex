@@ -2,6 +2,15 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-16 · Silent delegation
+
+The previous queue left both a task and an answer in the recipient's chat. Delegations now use temporary forks. The sender retrieves the exact reply by receipt and the recipient gets a passive summary when available.
+
+- Verified all six directed routes with real model responses. The visible histories stayed unchanged and the queues remained empty. Archived all three disposable chats.
+- Checked both supported builds on macOS and two Linux hosts using disposable profiles. Covered receipt replay, inherited context, absence from ordinary thread lists and the read-only snapshot path. Also checked busy recipients on macOS.
+- Reproduced and fixed unrelated approval requests interrupting a worker and excess requests waiting past receipt freshness. A cached controller using the former queue protocol must reload before delegating.
+- A temporary fork cannot interact with an existing terminal. When another application owns the chat, the sender can receive a result without updating the parent. See [the design](DESIGN.md) for receipt semantics.
+
 ## 2026-12-16 · Quiet Fleet delivery
 
 Routine build updates were posted as user turns. An unsolicited update could start a second conversation even when the recipient had the result already.
