@@ -2950,10 +2950,31 @@ impl Session {
             .as_deref()
             .filter(|id| id.starts_with("fleet:"))
         {
+            // Resume normal presentation when an interactive input is actually
+            // delivered. Never relay a user's follow-up answer to the peer.
+            struct UserTookOver;
+            let takeover = matches!(&msg, EventMsg::UserMessage(_))
+                || matches!(&msg, EventMsg::ItemStarted(e) if matches!(e.item, TurnItem::UserMessage(_)))
+                || matches!(&msg, EventMsg::ItemCompleted(e) if matches!(e.item, TurnItem::UserMessage(_)));
+            if takeover {
+                turn_context.extension_data.get_or_init(|| UserTookOver);
+            }
+            let private = turn_context.extension_data.get::<UserTookOver>().is_none();
             let result = match &msg {
-                EventMsg::AgentMessageContentDelta(_) | EventMsg::AgentMessage(_) => return,
-                EventMsg::ItemStarted(e) if matches!(e.item, TurnItem::AgentMessage(_)) => return,
-                EventMsg::ItemCompleted(e) if matches!(e.item, TurnItem::AgentMessage(_)) => return,
+                EventMsg::AgentMessageContentDelta(_) | EventMsg::AgentMessage(_) if private => {
+                    return;
+                }
+                EventMsg::ItemStarted(e)
+                    if private && matches!(e.item, TurnItem::AgentMessage(_)) =>
+                {
+                    return;
+                }
+                EventMsg::ItemCompleted(e)
+                    if private && matches!(e.item, TurnItem::AgentMessage(_)) =>
+                {
+                    return;
+                }
+                EventMsg::TurnComplete(_) if !private => Some(("interrupted", None)),
                 EventMsg::TurnComplete(e) if e.error.is_none() => {
                     Some(("completed", e.last_agent_message.clone()))
                 }
