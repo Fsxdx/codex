@@ -303,15 +303,11 @@ impl TurnRequestProcessor {
                     .check_thread_model_provider(thread.config().await.as_ref())
                     .await
                     .map_err(|error| config_load_error(&error))?;
-                let item = ResponseItem::FunctionCallOutput {
+                let item = ResponseItem::AgentMessage {
                     id: None,
-                    call_id: None,
-                    name: Some("codex_fleet".into()),
-                    namespace: None,
-                    output: FunctionCallOutputPayload {
-                        body: FunctionCallOutputBody::Text(message),
-                        success: None,
-                    },
+                    author: "/root/fleet".to_string(),
+                    recipient: "/root".to_string(),
+                    content: vec![AgentMessageInputContent::InputText { text: message }],
                     internal_chat_message_metadata_passthrough: None,
                 };
                 let input = TurnInputRequest::new(TurnInput::ResponseItem(item))
