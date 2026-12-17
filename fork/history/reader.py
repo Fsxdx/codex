@@ -56,17 +56,49 @@ def valid(value):
     return value
 
 
+def host_config():
+    if not CONFIG.exists():
+        return {"peers": [], "addresses": {}}
+    if (
+        CONFIG.resolve() != CONFIG
+        or CONFIG.stat().st_uid != os.getuid()
+        or CONFIG.stat().st_mode & 0o022
+    ):
+        raise Refused("Unsafe SSH host configuration")
+    return json.loads(CONFIG.read_bytes())
+
+
+def desktop_ids(data=None):
+    """Verified labels for native actions. Never use these as SSH destinations."""
+    ids = (host_config() if data is None else data).get("desktopHostIds", {})
+    if not isinstance(ids, dict):
+        raise Refused("Invalid Desktop host configuration")
+    seen = set()
+    for label, host in ids.items():
+        if (
+            label == "local"
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", label)
+            or not isinstance(host, str)
+            or host in seen
+        ):
+            raise Refused("Invalid or ambiguous Desktop host")
+        managed = "remote-ssh-codex-managed:"
+        if host.startswith(managed):
+            try:
+                valid(host[len(managed) :])
+            except ValueError as error:
+                raise Refused("Invalid Desktop host ID") from error
+        elif not re.fullmatch(
+            r"remote-ssh-discovered:[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}", host
+        ):
+            raise Refused("Invalid Desktop host ID")
+        seen.add(host)
+    return ids
+
+
 def peers(data=None):
     if data is None:
-        if not CONFIG.exists():
-            return {}
-        if (
-            CONFIG.resolve() != CONFIG
-            or CONFIG.stat().st_uid != os.getuid()
-            or CONFIG.stat().st_mode & 0o022
-        ):
-            raise Refused("Unsafe SSH host configuration")
-        data = json.loads(CONFIG.read_bytes())
+        data = host_config()
     allowed = {}
     for name in data["peers"]:
         host = data["addresses"][name]
@@ -336,13 +368,20 @@ def main():
     parser.add_argument("--host", default="local")
     parser.add_argument("--search")
     parser.add_argument("--archived", action="store_true")
+    parser.add_argument(
+        "--desktop",
+        action="store_true",
+        help="List configured Desktop host IDs for native actions",
+    )
     parser.add_argument("--source", default=os.getenv("CODEX_THREAD_ID"))
     parser.add_argument("--turn")
     parser.add_argument("--digest")
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
+    if args.desktop and args.action != "hosts":
+        parser.error("--desktop applies only to hosts")
     if args.action == "hosts":
-        return ["local", *peers()]
+        return desktop_ids() if args.desktop else ["local", *peers()]
     if args.action == "digest":
         return digest(sys.stdin.read())
     limit = args.limit

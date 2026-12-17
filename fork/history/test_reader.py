@@ -26,6 +26,31 @@ def turn(*items, status="completed", tid=TURN):
 
 
 class Reader(unittest.TestCase):
+    def test_desktop_ids_do_not_confer_ssh_access(self):
+        ids = {
+            "east": "remote-ssh-discovered:east.example.org",
+            "west": "remote-ssh-codex-managed:" + TID,
+        }
+        data = {"desktopHostIds": ids, "peers": [], "addresses": {}}
+        self.assertEqual(reader.peers(data), {})
+        self.assertEqual(reader.desktop_ids(data), ids)
+        with (
+            patch.object(reader.sys, "argv", ["reader", "hosts", "--desktop"]),
+            patch.object(reader, "host_config", return_value=data),
+            patch.object(reader, "connect") as conn,
+        ):
+            self.assertEqual(reader.main(), ids)
+            conn.assert_not_called()
+        for invalid in (
+            {"local": ids["east"]},
+            {"east": "local"},
+            {"east": ids["west"], "west": ids["west"]},
+            {"east": "remote-ssh-codex-managed:no-id"},
+            {"east": "remote-ssh-discovered:east\nother"},
+        ):
+            with self.assertRaises(reader.Refused):
+                reader.desktop_ids(dict(data, desktopHostIds=invalid))
+
     def test_limit_counts_chats_across_rollout_pages(self):
         # A reverted conversation may have multiple histories with the same ID.
         with (

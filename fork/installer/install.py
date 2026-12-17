@@ -77,7 +77,7 @@ def main():
             "-s",
             "-B",
             "-c",
-            "import json,sys,reader; reader.peers(json.load(sys.stdin))",
+            "import json,sys,reader; d=json.load(sys.stdin); reader.peers(d); reader.desktop_ids(d)",
             input=data,
             cwd=ROOT / "history",
         )

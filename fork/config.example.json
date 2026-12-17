@@ -1,4 +1,8 @@
 {
   "addresses": {"east": "east.example.org", "west": "west.example.org"},
+  "desktopHostIds": {
+    "east": "remote-ssh-discovered:east.example.org",
+    "west": "remote-ssh-discovered:west.example.org"
+  },
   "peers": ["east", "west"]
 }

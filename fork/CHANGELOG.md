@@ -2,6 +2,10 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-17 · Resolve Desktop destinations by name
+
+`codex-history hosts --desktop` lists the configured destination IDs for native requests. Use the ID from the actual Desktop connection, especially when two managed connections point to similar hosts. Recheck the mapping after replacing a connection. The command makes no network requests and leaves the direct SSH read permissions in `codex-history hosts` unchanged.
+
 ## 2026-12-17 · Verify existing chats before upgrading
 
 The release probe opens a named conversation in a temporary profile with the previous CLI. The candidate must read that conversation and respect the existing writer. Once the original process leaves, the candidate resumes the same ID and appends exactly one turn. After reconnecting, both original turn IDs must remain in order, the queue must be empty and the test model must have received exactly two requests.

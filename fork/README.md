@@ -39,11 +39,14 @@ To retire this local connection, release SSH chats, disconnect this specific hos
 ```bash
 history_cli="$HOME/.local/bin/codex-history"
 "$history_cli" hosts
+"$history_cli" hosts --desktop
 "$history_cli" list --host east --search "Project"
 "$history_cli" read "$thread_id" --host east --limit 4
 "$history_cli" terminal "$thread_id" --host east --limit 4
 "$history_cli" reply "$thread_id" --host east --source "$sender_id" --turn "$turn_id"
 ```
+
+The optional `desktopHostIds` object in each private hosts.json maps short names to the exact SSH host IDs shown by Desktop. Record only verified IDs, including the UUID for a managed destination. Recheck them when replacing a connection. A machine that only reads local history can have an empty `peers` array and empty `addresses` object while retaining these names for native messages. This directory of names neither establishes connections nor grants access.
 
 The CLI never sends a turn or takes a writer lock. Use Desktop's native tools to send. Keep the exact host and receipt. When only a thread ID is returned, hash the exact prompt with `printf %s "$prompt" | "$history_cli" digest` and use `--digest` in place of `--turn`. Reply lookup returns 75 if pending and 2 when it cannot safely select a result. For a shared turn inspect the conversation. Instructions for bounded waits are in [codex-history](history/SKILL.md) and [operation-wait](operation-wait/SKILL.md).
 
