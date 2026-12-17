@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import sqlite3
+import stat
 import subprocess
 import time
 from datetime import datetime
@@ -49,6 +50,29 @@ def lock(key):
     path = ROOT / (str(UUID(key)) + ".lock")
     with path.open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@contextlib.contextmanager
+def account_guard():
+    """Share the optional codex-accounts mutex while recovering a result."""
+    path = HOME / "account-profiles" / ".lock"
+    if path.resolve() != path:
+        raise ValueError("Unsafe account lock")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        yield
+        return
+    with os.fdopen(fd, "rb") as mutex:
+        meta = os.fstat(fd)
+        if (
+            not stat.S_ISREG(meta.st_mode)
+            or meta.st_uid != os.getuid()
+            or meta.st_mode & 0o077
+        ):
+            raise ValueError("Unsafe account lock")
+        fcntl.flock(mutex, fcntl.LOCK_SH | fcntl.LOCK_NB)
         yield
 
 
@@ -248,6 +272,11 @@ class RPC:
             if "method" in m:
                 if "id" in m:
                     raise RuntimeError("interactive request")
+                if (
+                    m["method"] == "account/updated"
+                    and (m.get("params") or {}).get("reason") != "workspaceRoutingReady"
+                ):
+                    raise RuntimeError("account changed during recovery")
                 continue
             if m.get("id") != self.n or "error" in m:
                 raise RuntimeError("RPC rejected: " + method)
@@ -459,16 +488,20 @@ def deliver(c, row, msg):
         relation = (
             {"attachedToThreadId": str(UUID(parent))} if parent is not None else {}
         )
-        owned = rpc.call(
-            "thread/list",
-            currentAccountOnly=True,
-            includedThreadIds=[tid],
-            limit=1,
-            **relation,
-        )["data"]
-        if not any(
-            x["id"] == tid and x.get("attachedToThreadId") == parent for x in owned
-        ):
+
+        def visible():
+            owned = rpc.call(
+                "thread/list",
+                currentAccountOnly=True,
+                includedThreadIds=[tid],
+                limit=1,
+                **relation,
+            )["data"]
+            return any(
+                x["id"] == tid and x.get("attachedToThreadId") == parent for x in owned
+            )
+
+        if not visible():
             return later("not visible to current account")
         if t["status"]["type"] == "notLoaded":
             # Never take over an active Desktop/CLI writer. On SSH the managed
@@ -477,7 +510,10 @@ def deliver(c, row, msg):
                 return later("other writer")
             if rpc.call("thread/queue/list", threadId=tid, limit=1)["data"]:
                 return later("queued input")
-            t = rpc.call("thread/resume", threadId=tid, excludeTurns=True)["thread"]
+            with account_guard():
+                if not visible():
+                    return later("not visible to current account")
+                t = rpc.call("thread/resume", threadId=tid, excludeTurns=True)["thread"]
         if (
             t.get("attachedToThreadId") != parent
             or t.get("path") != str(path)
@@ -491,19 +527,25 @@ def deliver(c, row, msg):
         if recorded(path, key):
             modify(c, key, state="delivered", note="confirmed after resume")
             return
-        with c:
-            ok = c.execute(
-                "UPDATE watches SET state='sending',changed=?,due=? WHERE id=? AND state IN ('ready','finished')",
-                (time.time(), time.time() + 20, key),
-            ).rowcount
-        if not ok:
-            return
-        r = rpc.call(
-            "turn/start",
-            threadId=tid,
-            input=[],
-            toolOutput={"name": "exec_command", "output": msg, "retain": True},
-        )
+        # Release the account mutex during long history scans and receipt waits.
+        with account_guard():
+            if rpc.call("thread/queue/list", threadId=tid, limit=1)["data"]:
+                return later("queued input")
+            if not visible():
+                return later("not visible to current account")
+            with c:
+                ok = c.execute(
+                    "UPDATE watches SET state='sending',changed=?,due=? WHERE id=? AND state IN ('ready','finished')",
+                    (time.time(), time.time() + 20, key),
+                ).rowcount
+            if not ok:
+                return
+            r = rpc.call(
+                "turn/start",
+                threadId=tid,
+                input=[],
+                toolOutput={"name": "exec_command", "output": msg, "retain": True},
+            )
         modify(c, key, turn=r["turn"]["id"], note="awaiting persisted tool result")
         for _ in range(10):
             time.sleep(0.2)

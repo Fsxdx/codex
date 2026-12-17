@@ -46,6 +46,12 @@ Before delivery, recovery checks the thread ID against the rollout filename and 
 
 If the receipt is absent, recovery checks visibility to the current account, writer ownership, queue and thread state. It defers a busy or unavailable owner. An uncertain dispatch stays pending verification and eventually requires inspection. A simultaneous user turn can accept the tool result during the race between the last check and submission. No retry loop is allowed.
 
+## Account changes
+
+The reader checks visibility before loading a conversation and again before returning its contents. Both clients stop on `account/updated` except when the reason is `workspaceRoutingReady`, which signals routing setup for the same owner. A notification after dispatch leaves an uncertain receipt for reconciliation.
+
+When `codex-accounts` has created its private `account-profiles/.lock`, recovery shares that lock around each resume and dispatch. The switcher needs the exclusive lock. History scans and acknowledgement waits leave the lock free. Recovery checks the account and parent relationship again before sending. Logins changed by unrelated clients do not participate in this lock, so the protocol alone cannot guarantee an atomic account check and dispatch.
+
 ## Release boundaries
 
 Verify the Git tree, version and executable SHA-256 separately. A release must pass the isolated probes on every platform and keep the prior package for rollback. The coordinator checks loaded threads, pending input and background terminals twice before switching. An idle chat can still own a process. A server restart destroys terminal handles. Keep busy machines on the previous build until they drain. Recheck actual Desktop tool availability after reconnecting, separately from the package health checks.

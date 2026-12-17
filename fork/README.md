@@ -54,6 +54,8 @@ The default list shows top-level chats. A nonempty search also returns matching 
 
 The CLI never sends a turn or takes a writer lock. Use Desktop's native tools to send. Keep the exact host and receipt. When only a thread ID is returned, hash the exact prompt with `printf %s "$prompt" | "$history_cli" digest` and use `--digest` in place of `--turn`. Reply lookup returns 75 if pending and 2 when it cannot safely select a result. For a shared turn inspect the conversation. Instructions for bounded waits are in [codex-history](history/SKILL.md) and [operation-wait](operation-wait/SKILL.md).
 
+If the login changes during a read, confirm the active account and repeat only the read. The recovery service cooperates with the existing `codex-accounts` lock when available. It never switches profiles or copies credentials. A pending notification can wait until the owning account returns.
+
 ## Release and verification
 
 Use the stable upstream tag and a clean release branch. Both platforms need an existing standalone resource package. Keep the previously accepted package available. The release builder expects its Rust toolchain, the configured dependency cache and sufficient free space. On macOS configure the user launch agent local.codex-fork.cli-path with ProgramArguments for `/bin/launchctl setenv CODEX_CLI_PATH` followed by the accepted absolute binary path.

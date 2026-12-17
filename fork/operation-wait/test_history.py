@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import recovery as r
 
@@ -208,6 +208,78 @@ class History(unittest.TestCase):
         cold.symlink_to(real)
         self.assertFalse(r.same_history(self.file, TID))
 
+    def test_wait_defers_while_the_account_switch_lock_is_held(self):
+        with r.account_guard():
+            self.assertFalse((r.HOME / "account-profiles").exists())
+        vault = r.HOME / "account-profiles"
+        vault.mkdir(mode=0o700)
+        key = vault / ".lock"
+        key.touch(mode=0o600)
+        with key.open("rb") as switcher:
+            r.fcntl.flock(switcher, r.fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError), r.account_guard():
+                self.fail("attempted to deliver during a switch")
+        with (
+            r.account_guard(),
+            key.open("rb") as switcher,
+            self.assertRaises(BlockingIOError),
+        ):
+            r.fcntl.flock(switcher, r.fcntl.LOCK_EX | r.fcntl.LOCK_NB)
+
+    def test_login_change_notification_during_queue_check_aborts_delivery(self):
+        ws = Mock()
+        ws.recv.side_effect = [
+            json.dumps({"id": 1, "result": {}}),
+            json.dumps(
+                {
+                    "method": "account/updated",
+                    "params": {"reason": "workspaceRoutingReady"},
+                }
+            ),
+            json.dumps({"id": 2, "result": {"data": [{"id": TID}]}}),
+            json.dumps(
+                {
+                    "method": "account/updated",
+                    "params": {"authMode": "chatgpt", "planType": "plus"},
+                }
+            ),
+            json.dumps({"id": 3, "result": {"data": []}}),
+        ]
+        rpc = r.RPC(ws)
+        rpc.call("thread/list", currentAccountOnly=True, includedThreadIds=[TID])
+        with self.assertRaisesRegex(RuntimeError, "account"):
+            rpc.call("thread/queue/list", threadId=TID)
+
+    def test_owner_changed_during_last_queue_check(self):
+        for parent in [None, OTHER]:
+            with self.subTest(parent=parent):
+                note = self.simulate(
+                    "idle",
+                    False,
+                    True,
+                    False,
+                    False,
+                    parent=parent,
+                    listed_parent=parent,
+                    change_at_queue=True,
+                )
+                self.assertEqual(note, "not visible to current account")
+
+    def test_child_owner_changed_after_resume(self):
+        for parent in [None, OTHER]:
+            with self.subTest(parent=parent):
+                note = self.simulate(
+                    "notLoaded",
+                    False,
+                    True,
+                    False,
+                    False,
+                    parent=parent,
+                    listed_parent=parent,
+                    change_after_resume=True,
+                )
+                self.assertEqual(note, "not visible to current account")
+
     def test_side_chat_recovery_checks_exact_relation_and_account(self):
         for visible, relation, reason in [
             (True, OTHER, "queued input"),
@@ -236,6 +308,8 @@ class History(unittest.TestCase):
         cold=False,
         parent=None,
         listed_parent=None,
+        change_after_resume=False,
+        change_at_queue=False,
     ):
         try:
             from websockets.sync.client import unix_connect  # noqa: F401
@@ -254,8 +328,14 @@ class History(unittest.TestCase):
                 self.assertIs(kwargs["currentAccountOnly"], True)
                 self.assertEqual(kwargs["includedThreadIds"], [TID])
                 self.assertEqual(kwargs.get("attachedToThreadId"), parent)
+                if change_after_resume and "thread/resume" in calls:
+                    return {"data": []}
+                if change_at_queue and calls.count("thread/queue/list") >= 2:
+                    return {"data": []}
                 listed = dict(thread, attachedToThreadId=listed_parent)
                 return {"data": [listed] if visible else []}
+            if change_after_resume and method == "thread/resume":
+                return {"thread": dict(thread, status={"type": "idle"})}
             if method == "thread/queue/list":
                 return {"data": [{}] if queue else []}
             raise AssertionError(method)
@@ -291,5 +371,5 @@ class History(unittest.TestCase):
             self.assertEqual(row["state"], "delivered" if receipt else "ready")
             self.assertNotEqual(row["note"], "unverified rollout")
             self.assertNotIn("turn/start", calls)
-            self.assertNotIn("thread/resume", calls)
+            self.assertEqual(calls.count("thread/resume"), int(change_after_resume))
             return row["note"]

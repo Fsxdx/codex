@@ -185,6 +185,47 @@ class Reader(unittest.TestCase):
             json.loads(r.ws.send.call_args.args[0])["params"]["includeTurns"]
         )
 
+    def test_account_changed_during_read_is_not_a_valid_result(self):
+        ws = Mock()
+        ws.recv.side_effect = [
+            json.dumps(
+                {
+                    "method": "account/updated",
+                    "params": {"reason": "workspaceRoutingReady"},
+                }
+            ),
+            json.dumps({"id": 1, "result": {"data": [{"id": TID}]}}),
+            json.dumps(
+                {
+                    "method": "account/updated",
+                    "params": {"authMode": "chatgpt", "reason": None},
+                }
+            ),
+            json.dumps({"id": 2, "result": {"data": [turn(response())]}}),
+        ]
+        client = reader.Reader(ws)
+        client.include(TID)
+        with self.assertRaises(reader.Refused):
+            list(client.turns(TID, 4))
+
+    def test_recheck_visibility_after_last_page_before_returning_content(self):
+        for action, args in [
+            ("read", []),
+            ("terminal", []),
+            ("reply", ["--source", SOURCE, "--turn", TURN]),
+        ]:
+            with (
+                self.subTest(action=action),
+                patch.object(reader.sys, "argv", ["reader", action, TID, *args]),
+                patch.object(reader, "connect") as conn,
+            ):
+                api = conn.return_value.__enter__.return_value
+                api.include.side_effect = [{"id": TID}, reader.Refused("login changed")]
+                api.turns.return_value = [turn(request(), response())]
+                api.pages.return_value = []
+                with self.assertRaises(reader.Refused):
+                    reader.main()
+
     def test_receipt_requires_verified_source_and_one_final(self):
         t = turn(request(), response("working", phase="commentary"), response())
         self.assertEqual(reader.reply([t], SOURCE, TURN, None)["reply"], "verified")

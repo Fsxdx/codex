@@ -1,6 +1,7 @@
 """Boot a private daemon twice against a recording loopback Responses fixture."""
 
 import errno
+import fcntl
 import http.server
 import json
 import os
@@ -378,6 +379,19 @@ if __name__ == "__main__" and "probe" not in sys.argv:
             (path,) = (home / ".codex/sessions").rglob(f"*-{tid}.jsonl")
             compress_for_test(path)
         daemon("start")
+        if "side" in sys.argv:
+            # Use a second process to exercise the optional account switch lock.
+            mutex = home / ".codex/account-profiles/.lock"
+            mutex.parent.mkdir(mode=0o700, exist_ok=True)
+            mutex.touch(mode=0o600)
+            with mutex.open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                with closing(sqlite3.connect(dbpath)) as d, d:
+                    d.execute("update watches set due=0")
+                tick()
+                assert query() == [("ready", "BlockingIOError", None)]
+                assert len(calls) == 1
+            print("PASS deferred while the account switch lock was held")
         with closing(sqlite3.connect(dbpath)) as d, d:
             d.execute("update watches set due=0")
         tick()

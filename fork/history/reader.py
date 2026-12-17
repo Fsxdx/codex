@@ -133,6 +133,14 @@ class Reader:
             if "method" in obj:
                 if "id" in obj:
                     raise Refused("Interactive request belongs to Desktop")
+                if (
+                    obj["method"] == "account/updated"
+                    and (obj.get("params") or {}).get("reason")
+                    != "workspaceRoutingReady"
+                ):
+                    raise Refused(
+                        "Account changed during read. Check the current login."
+                    )
                 if time.monotonic() > end:
                     raise TimeoutError
                 continue
@@ -447,7 +455,9 @@ def main():
         r.include(tid, args.attached_to)
         turns = r.turns(tid, limit)
         if args.action == "reply":
-            return reply(turns, args.source, args.turn, args.digest)
+            answer = reply(turns, args.source, args.turn, args.digest)
+            r.include(tid, args.attached_to)
+            return answer
         terminal = args.action == "terminal"
         view = {"thread": tid, "turns": []}
         if terminal:
@@ -466,6 +476,7 @@ def main():
         if args.turn and not view["turns"]:
             raise Refused("Turn outside requested history window")
         view["turns"].reverse()
+        r.include(tid, args.attached_to)
         return view
 
 

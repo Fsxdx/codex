@@ -2,6 +2,12 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-18 · Recheck the account before recovery and reads
+
+Changing the login during a read or a recovery could invalidate the first visibility check. Both clients now recognize account change notifications and distinguish the initial routing notification. The reader rechecks visibility before returning content. Recovery checks the owner immediately before resume and dispatch, and shares the profile switch lock when available. It keeps an uncertain dispatch for verification without sending again.
+
+The regression tests simulate a changed login during a queue check, resume, or read. A separate process holds the switch lock across recovery in an isolated profile. No real account is changed. Other clients that silently replace the login outside this lock remain subject to the gap between the last check and the server accepting a turn.
+
 ## 2026-12-18 · Find side chats and recover their waits
 
 The default thread list omitted attached chats even when given their exact IDs. A named search now requests side chats as well. Use `--attached-to` with the returned parent ID when listing children, reading a side chat, inspecting its terminal or checking a reply. All queries keep the current account filter.
