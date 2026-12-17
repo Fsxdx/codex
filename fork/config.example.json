@@ -1,5 +1,4 @@
 {
   "addresses": {"east": "east.example.org", "west": "west.example.org"},
-  "peers": ["east", "west"],
-  "roots": {"local": ["/Users/example/work"], "east": ["/home/example/work"], "west": ["/home/example/work"]}
+  "peers": ["east", "west"]
 }

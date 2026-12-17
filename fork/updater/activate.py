@@ -13,8 +13,8 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.append(str(Path(__file__).resolve().parents[1] / "fleet"))
-import fleet
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "history"))
+import reader
 
 HOME = Path.home()
 ROOT = HOME / ".local/share/codex-fork"
@@ -36,21 +36,23 @@ def write(path, data):
 
 
 def busy():
-    with fleet.connect("local") as c:
+    with reader.connect("local") as c:
         cursor = None
         seen = set()
         while True:
-            page = c.request("thread/loaded/list", cursor=cursor, limit=100)
+            page = c.ask("thread/loaded/list", cursor=cursor, limit=100)
             for tid in page["data"]:
-                t = fleet.meta(c, tid)
+                t = c.ask("thread/read", threadId=tid)["thread"]
+                if t["id"] != tid:
+                    return "unverified thread"
                 if t["status"]["type"] != "idle":
                     return "active or unknown thread"
                 if (
                     not t.get("ephemeral")
-                    and c.request("thread/queue/list", threadId=tid, limit=1)["data"]
+                    and c.ask("thread/queue/list", threadId=tid, limit=1)["data"]
                 ):
                     return "queued submission"
-                if c.request("thread/backgroundTerminals/list", threadId=tid, limit=1)[
+                if c.ask("thread/backgroundTerminals/list", threadId=tid, limit=1)[
                     "data"
                 ]:
                     return "running terminal"
@@ -70,6 +72,29 @@ def daemon(pkg, *args):
     )
 
 
+def can_restore():
+    # A user can start work after the new daemon has begun accepting requests.
+    # Only a failed startup with no socket and no owner can skip the RPC check.
+    try:
+        return not busy()
+    except reader.Refused:
+        for p in (
+            HOME / ".codex/app-server-control/app-server-control.sock",
+            HOME / ".codex/app-server-daemon/daemon.pid",
+            HOME / ".codex/app-server-daemon/app-server.pid",
+        ):
+            try:
+                p.stat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            return False
+        return True
+    except Exception:  # noqa: BLE001 - a timeout or unknown state must block rollback
+        return False
+
+
 def healthy(version, sha):
     info = daemon(CURRENT, "version")
     if (
@@ -78,9 +103,9 @@ def healthy(version, sha):
         or digest(CURRENT / "bin/codex") != sha
     ):
         raise RuntimeError("Managed version or digest mismatch")
-    with fleet.connect("local") as c:
-        c.request("thread/list", currentAccountOnly=True, limit=1)
-        c.request("threadSection/list", limit=1)
+    with reader.connect("local") as c:
+        c.ask("thread/list", currentAccountOnly=True, limit=1)
+        c.ask("threadSection/list", limit=1)
 
 
 def desktop(pkg):
@@ -155,7 +180,12 @@ def switch(pkg, version, sha):
         time.sleep(3)
         healthy(version, sha)
         desktop(pkg)
-    except Exception:
+    except Exception as error:
+        if not can_restore():
+            mark("rollback_blocked")
+            raise RuntimeError(
+                "Rollback blocked by work or uncertain daemon state. Inspect before retrying."
+            ) from error
         mark("restoring")
         daemon(backup, "update", "--from-cli", "--yes")
         daemon(backup, "start")

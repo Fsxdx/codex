@@ -1,5 +1,6 @@
 """Install the fork's operation-wait module for this OS user, without restarting Codex."""
 
+import argparse
 import hashlib
 import os
 import plistlib
@@ -12,7 +13,7 @@ from pathlib import Path
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
 DEST = HOME / ".agents/skills/operation-wait"
-PY = HOME / ".local/share/codex-fleet/.venv/bin/python"
+PY = HOME / ".local/share/codex-fork/runtime/bin/python"
 STATE = HOME / ".local/state/codex-operation-wait"
 SCRIPT = DEST / "scripts/recovery.py"
 
@@ -35,21 +36,43 @@ def run(*a, **kwargs):
 
 def main():
     os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--previous-python", type=Path)
+    previous = parser.parse_args().previous_python
     if not __debug__:
         raise RuntimeError("Run installer without -O")
     assert sys.platform in ("darwin", "linux")
     assert DEST.resolve() == DEST and (DEST / "scripts").resolve() == DEST / "scripts"
     assert STATE.resolve() == STATE
     run(str(PY), "-I", "-B", "-c", "from websockets.sync.client import unix_connect")
-    run(str(PY), "-B", "-m", "unittest", "-q", "test_wait", "test_recovery", cwd=HERE)
+    run(
+        str(PY),
+        "-B",
+        "-m",
+        "unittest",
+        "-q",
+        "test_wait",
+        "test_recovery",
+        "test_history",
+        cwd=HERE,
+    )
     STATE.mkdir(parents=True, exist_ok=True)
     assert STATE.stat().st_uid == os.getuid() and STATE.stat().st_mode & 0o077 == 0
-    (DEST / "scripts").mkdir(parents=True, exist_ok=True)
-    backup = STATE / "before-recovery"
-    if not backup.exists():
-        shutil.copytree(DEST, backup, symlinks=True)
-    for name in ("recovery.py", "wait.py", "test_recovery.py", "test_wait.py"):
-        put(DEST / "scripts" / name, (HERE / name).read_bytes())
+
+    def install_scripts():
+        (DEST / "scripts").mkdir(parents=True, exist_ok=True)
+        backup = STATE / "before-recovery"
+        if not backup.exists():
+            shutil.copytree(DEST, backup, symlinks=True)
+        for name in (
+            "recovery.py",
+            "wait.py",
+            "test_recovery.py",
+            "test_wait.py",
+            "test_history.py",
+        ):
+            put(DEST / "scripts" / name, (HERE / name).read_bytes())
+
     # No arbitrary shell, command, credential or application permission in the timer.
     if sys.platform == "darwin":
         label = "local.codex-fork.operation-recovery"
@@ -66,15 +89,34 @@ def main():
             },
             "StandardErrorPath": str(STATE / "errors.log"),
         }
-        if pl.exists() and plistlib.loads(pl.read_bytes()) != spec:
-            raise ValueError("existing job differs")
-        put(pl, plistlib.dumps(spec))
-        if subprocess.run(
+        old = pl.read_bytes() if pl.exists() else None
+        change = old is not None and plistlib.loads(old) != spec
+        if change:
+            expected = dict(
+                spec, ProgramArguments=[str(previous), *spec["ProgramArguments"][1:]]
+            )
+            if not previous or plistlib.loads(old) != expected or pl.is_symlink():
+                raise ValueError("existing job differs")
+        status = subprocess.run(
             ["launchctl", "print", domain + "/" + label],
             capture_output=True,
             check=False,
-        ).returncode:
-            run("launchctl", "bootstrap", domain, str(pl))
+        )
+        if change and not status.returncode:
+            if b"state = not running" not in status.stdout:
+                raise RuntimeError("Wait for the current recovery check to finish")
+            run("launchctl", "bootout", domain + "/" + label)
+        try:
+            install_scripts()
+            put(pl, plistlib.dumps(spec))
+            if change or status.returncode:
+                run("launchctl", "bootstrap", domain, str(pl))
+        except Exception:
+            if change:
+                put(pl, old)
+                if not status.returncode:
+                    run("launchctl", "bootstrap", domain, str(pl))
+            raise
         run("launchctl", "print", domain + "/" + label, stdout=subprocess.DEVNULL)
     else:
         root = HOME / ".config/systemd/user"
@@ -102,9 +144,14 @@ WantedBy=timers.target
 """
         for suffix, body in (("timer", timer), ("service", service)):
             p = root / (name + "." + suffix)
-            if p.exists() and p.read_text() != body:
+            allowed = {body}
+            if previous and suffix == "service":
+                allowed.add(body.replace(f"ExecStart={PY} ", f"ExecStart={previous} "))
+            if p.is_symlink() or (p.exists() and p.read_text() not in allowed):
                 raise ValueError("existing unit differs")
-            put(p, body.encode())
+        install_scripts()
+        for suffix, body in (("timer", timer), ("service", service)):
+            put(root / (name + "." + suffix), body.encode())
         run("systemctl", "--user", "daemon-reload")
         run("systemctl", "--user", "enable", "--now", name + ".timer")
         run("systemctl", "--user", "is-active", name + ".timer")

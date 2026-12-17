@@ -1014,12 +1014,6 @@ client_request_definitions! {
         serialization: thread_id(params.thread_id),
         response: v2::ThreadGuardianReviewResponse,
     },
-    #[experimental("thread/fleet")]
-    ThreadFleet => "thread/fleet" {
-        params: v2::ThreadFleetParams,
-        serialization: thread_id(params.thread_id),
-        response: v2::ThreadFleetResponse,
-    },
     /// Append raw Responses API items to the thread history without starting a user turn.
     ThreadInjectItems => "thread/inject_items" {
         params: v2::ThreadInjectItemsParams,

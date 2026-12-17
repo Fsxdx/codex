@@ -1,53 +1,65 @@
 # Codex fork tools
 
-[Design and event flow](DESIGN.md) · [Change log](CHANGELOG.md)
+[Design](DESIGN.md) · [Change log](CHANGELOG.md) · [Rust patches and builds](../docs/fork.md)
 
-For an existing conversation, `send_message_to_thread` defaults to a passive note. A `noted` receipt means context was accepted. No reply is expected. For a delegation, specify `mode="task"` and call `wait_for_reply` with the message ID. The selected session continues its own work after it becomes idle. Its live terminals remain available. Fleet hides task and reply text. Tools, approvals, errors and technical turns can still be visible. A queued receipt means delivery is pending. An interrupted or uncertain task may have made changes. Inspect them before retrying. If the receipt says `needs_input`, surface the decision to the user. Never send routine status or an extra acknowledgement.
+Use one release branch and a platform-specific package on each host. Open SSH projects in the signed Desktop to get native chat actions. Only explicit delegations should appear as attributed messages. Background checks never send chat messages.
 
-Use Python 3.11 or newer. Keep all hostnames, workspace paths, service addresses, credentials, device names, databases and receipts outside the repository. The CLI reports the upstream version. Use the commit and executable SHA-256 to distinguish packages.
+## Install the helpers
 
-## Fleet and operation-wait
-
-Copy `config.example.json` outside this checkout, set private permissions, and edit the controller's SSH aliases, peer allowlist and workspace roots. Use preconfigured SSH keys with verified host keys. Each user needs a running Codex daemon, an existing Codex config, Python with venv and the permissions to use its own account. A peer can request visible chat text on another allowed destination via the controller. Only enroll machines trusted to do that. Keep the controller online for peer traffic.
-
-The optional provider file has two fields. `client` is the path to the local MCP client supporting `tool mcp cli`, and `endpoint` is its WSS prefix up to the provider name. Pass `--provider /private/path/provider.json` to each installer when using these adapters. File waits and native commands work without this file.
+Install as the user that runs Codex. Use a managed app-server, the default Codex home and Python with venv. Reading compressed histories requires Python 3.14 with the standard zstd module or Python 3.11+ with `/usr/bin/zstd` on Linux. Use a private config based on [config.example.json](config.example.json). Only list hosts already reachable through trusted SSH. Keep private host names, credentials and provider configuration outside Git.
 
 ```bash
-python3 -B fork/installer/install.py --config "$HOME/.config/codex-fork/hosts.json"
-py="$HOME/.local/share/codex-fleet/.venv/bin/python"
-"$py" -B fork/installer/peers.py --config "$HOME/.config/codex-fork/hosts.json" --install
+config="$HOME/.config/codex-fork/hosts.json"
+python3 -B fork/installer/install.py --config "$config"
+py="$HOME/.local/share/codex-fork/runtime/bin/python"
+"$py" -B fork/installer/peers.py --config "$config" --install
 ```
 
-The installer keeps existing chat settings, updates the owner-only helper files and registers the recovery timer. Fresh MCP processes load the new tools. Existing clients can cache an older tool list. The hub accepts a fixed list of operations and checks the caller's receipt ownership. Only send is configured for automatic approval on a new installation. The controller exposes more management tools than its peers.
+This installs the history CLI, instructions and independent per-user recovery service. The only third-party Python runtime dependency is in [requirements.txt](history/requirements.txt). For external checks, configure the local MCP client path and secure endpoint prefix in a private provider.json under the same settings directory. The controller does not export its SSH configuration to the peers. Each peer reads itself by default. You can give a peer its own direct read destinations using its local installer.
 
-The handoff tool starts a continuation from a user-authorized summary. Use the receipt with `wait_for_turn`. Local forks preserve history. The terminal reader shows recorded commands and background metadata. Attachment methods persist server metadata and leave Git untouched. Desktop-specific presentation, UI preferences, live PTY access and voice controls are outside this interface.
+When migrating, back up configuration, settings, the journal and the preceding package. Match live terminals to the existing journal before changing any service. Pass `--previous-python /absolute/old/python` to the local installer to migrate a recovery service with an otherwise identical specification. Retire the old MCP registrations, relays and startup files after checking outstanding deliveries. Preserve undelivered receipts for inspection. Do not copy credentials, modify Desktop's state database or dispatch old requests again.
 
-If Desktop reports another app owns a chat, check for a live terminal or active turn on the other server. Wait for that owner to finish. Never remove lock files. On an opted-in Mac, interrupted waits for unloaded chats remain queued until a Desktop supporting the recovery socket starts. A full quit and relaunch picks up an updated CLI. Check the actual running process separately from the daemon.
+## Use the same Mac through SSH
 
-## Release procedure
+The installer expects a non-root macOS user with a zsh login shell, a managed Codex package and a trusted standalone GNU mv executable. A Homebrew coreutils installation supplies gmv. The installer copies that executable to a private directory on the SSH path. Reinstall after an incompatible coreutils upgrade.
 
-Use a clean release branch derived from the exact stable Rust tag. Both platforms need an existing standalone resource package. The Mac builder uses the Rust and CMake environments under `~/.local/share/codex-fork` and the matching verified V8 cache or the upstream Bazel toolchain. The Linux builder expects a user systemd instance supporting mount isolation, build environment `~/.local/share/codex-build/env`, Rust cache in `~/.cache/codex-release`, and `~/.local/share/codex-fork/resources`. Keep the Mac CLI path launch agent configured and SSH hosts known before enabling deployment.
+```bash
+python3 -B fork/installer/loopback.py --gnu-mv "$(command -v gmv)"
+python3 -B fork/installer/loopback.py --check
+```
+
+The installer pins a new key pair for this purpose, adds a single Host entry to ~/.ssh/config and starts a user launch agent at login. It does not enable macOS Remote Login. The check verifies the home, binary, forwarding policy and actual SSH session. Keep the keys private. A local process with access to the private client key can run commands as this user.
+
+Add [codex-mac](codex://settings/connections/ssh/add?name=codex-mac) once, then choose Connect in Desktop's SSH settings. Adding the alias again can disable auto-connect. Open the existing project path on that connection. Each account may need to enable the connection separately. The ordinary local entry uses a different transport. Old conversations remain in the same profile. A conversation that is in use must finish on its current owner first.
+
+To retire this local connection, release SSH chats, disconnect this specific host, unload local.codex-fork.loopback in the user's GUI domain and move its plist out of LaunchAgents. Remove only the exact block recorded in ~/.local/share/codex-fork/loopback/ssh_config from ~/.ssh/config. Preserve unrelated edits. Securely retire the local key pair when rollback is no longer needed.
+
+## Read and delegate
+
+```bash
+history_cli="$HOME/.local/bin/codex-history"
+"$history_cli" hosts
+"$history_cli" list --host east --search "Project"
+"$history_cli" read "$thread_id" --host east --limit 4
+"$history_cli" terminal "$thread_id" --host east --limit 4
+"$history_cli" reply "$thread_id" --host east --source "$sender_id" --turn "$turn_id"
+```
+
+The CLI never sends a turn or takes a writer lock. Use Desktop's native tools to send. Keep the exact host and receipt. When only a thread ID is returned, hash the exact prompt with `printf %s "$prompt" | "$history_cli" digest` and use `--digest` in place of `--turn`. Reply lookup returns 75 if pending and 2 when it cannot safely select a result. For a shared turn inspect the conversation. Instructions for bounded waits are in [codex-history](history/SKILL.md) and [operation-wait](operation-wait/SKILL.md).
+
+## Release and verification
+
+Use the stable upstream tag and a clean release branch. Both platforms need an existing standalone resource package. Keep the previously accepted package available. The release builder expects its Rust toolchain, the configured dependency cache and sufficient free space. On macOS configure the user launch agent local.codex-fork.cli-path with ProgramArguments for `/bin/launchctl setenv CODEX_CLI_PATH` followed by the accepted absolute binary path.
 
 ```bash
 bash fork/updater/mac-build.sh "$HOME/.local/share/codex-fork/mac-candidate"
-CODEX_FORK_RELEASE=1 bash scripts/build-fork.sh "$HOME/.local/share/codex-fork/linux-candidate"
-"$py" -B fork/updater/update.py --check
-"$py" -B fork/installer/enable_updates.py --builder east --secondary west
-```
-
-Run the build command for each platform on its own host. Install the timer on macOS only. Stage peer scripts using the peers installer before the first update. Use one release scheduler per fleet. The timer checks stable upstream tags daily after 05:00 Istanbul and retries pending idle checks every five minutes. It uses a separate checkout, three-way patch application and a workspace-scoped agent for Rust source conflicts. Unresolved or out-of-scope conflicts require review. The next local release becomes the source of the following port after verification. GitHub publication is separate.
-
-Both builds must pass before activation. A temporary daemon verifies rollback and delivery. The coordinator switches one idle daemon, checks identity and RPC health twice, and then switches each remaining idle daemon. Active turns, pending queues and background commands defer activation. An unhealthy switch restores the previous package. A failed gate stops deployment. The controller sets CODEX_CLI_PATH for subsequent Desktop launches and never force-quits Desktop. Use a normal full quit and start to adopt the selected CLI.
-
-Inspect `~/.local/share/codex-fork/auto/` on the controller for state.json, rollout.json, receipt files and failure.log. A blocked rollout requires inspection of the failed machine's switch.json. Verify the running digest before retrying an ambiguous switch. Pause the job with `launchctl bootout gui/$(id -u)/local.codex-fork.updater`. To manually revert an idle daemon, run its saved backup's bin/codex with `app-server daemon update --from-cli --yes`. Restore the prior CLI path on the Mac as well.
-
-## Tests
-
-```bash
 "$py" -B -m unittest discover -s fork/tests
+"$py" -B -m unittest discover -s fork/installer
 bash fork/updater/probe.sh /absolute/path/to/package
-"$py" -B fork/tests/isolated_routes.py /path/to/validated/rollout.json
-"$py" -B fork/tests/routes.py --live east west
+"$py" -B fork/updater/activate.py --check
+"$py" -B fork/updater/update.py --check
 ```
 
-The probe uses temporary homes and a loopback model. The isolated routes test requires the staged control scripts on both peers. It uses SSH, the candidate daemons and temporary private relays alongside existing sessions. The explicit live test uses real model turns on three read-only chats and archives the test chats after verifying exact replies, absence of Fleet prose and empty queues.
+Use the optional updater on one Mac only. The installer for a fresh controller is `"$py" -B fork/installer/enable_updates.py --builder east --secondary west`. Stage current helper scripts on each peer before updating. Inspect state.json, rollout.json and receipts under ~/.local/share/codex-fork/auto. Stop for unexpected conflicts or failed probes. A busy host waits. An unhealthy switch attempts a rollback. A running local Desktop must be relaunched to pick up a new local CLI.
+
+The isolated probe uses temporary homes and a test model. For live acceptance, open one disposable chat in Desktop per host, confirm the native server identity and tool list, then send one uniquely identifiable request. Check the recipient, exactly one reply, an empty queue, the same turn after reconnect, and a single background wake. Archive only the disposable chats after they finish.

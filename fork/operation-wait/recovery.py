@@ -6,9 +6,12 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import shlex
 import sqlite3
-import sys
+import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -207,7 +210,17 @@ def recover(c, row):
     for k in ("id", "blocks", "path", "cluster", "process"):
         if k in s:
             summary[k] = s[k]
-    msg = marker(key) + " " + json.dumps(summary, ensure_ascii=False)[:2400]
+    encoded = json.dumps(summary, ensure_ascii=False)
+    if len(encoded) > 2400:
+        # Keep a complete, parseable receipt even when the block list is long.
+        encoded = json.dumps(
+            {
+                k: summary[k]
+                for k in ("kind", "status", "exit_code", "id")
+                if k in summary
+            }
+        )
+    msg = marker(key) + " " + encoded
     if s["kind"] == "check" and rc == wait.BROKEN:
         msg += " Check was interrupted or unavailable. Verify original operation in this thread. Resume only the read-only status check. Do not resubmit the job."
     else:
@@ -241,23 +254,161 @@ class RPC:
             return m["result"]
 
 
+def history_lines(path):
+    """Codex keeps the logical .jsonl path even when only .jsonl.zst exists."""
+    if path.is_file() and not path.is_symlink():
+        with path.open("rb") as stream:
+            yield from stream
+        return
+    cold = path.with_suffix(".jsonl.zst")
+    if (
+        path.is_symlink()
+        or path.exists()
+        or cold.resolve() != cold
+        or not cold.is_file()
+    ):
+        raise ValueError("Missing or unsafe history")
+    try:
+        from compression import zstd
+    except ImportError:
+        # Older Linux Python. Read from stdin so the filename cannot be an option.
+        with (
+            cold.open("rb") as source,
+            subprocess.Popen(
+                ["/usr/bin/zstd", "-qdc"],
+                stdin=source,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            ) as process,
+        ):
+            yield from process.stdout
+            if process.wait():
+                raise ValueError("Invalid compressed history")
+    else:
+        with zstd.open(cold, "rb") as stream:
+            yield from stream
+
+
+def same_history(path, tid):
+    """Match the thread ID, not the optional second UUID of a reverted rollout."""
+    root = HOME / "sessions"
+    if path.resolve() != path or not path.is_relative_to(root):
+        return False
+    name = re.fullmatch(
+        r"rollout-([0-9T:-]{19})-([a-f0-9-]{36})(?:_([a-f0-9-]{36}))?\.jsonl",
+        path.name,
+    )
+    if not name or name[2] != tid:
+        return False
+    try:
+        datetime.strptime(name[1], "%Y-%m-%dT%H-%M-%S")
+        if any(str(UUID(i)) != i for i in name.groups()[1:] if i):
+            return False
+        with contextlib.closing(history_lines(path)) as lines:
+            meta = json.loads(next(lines, b""))
+        return meta.get("type") == "session_meta" and meta["payload"]["id"] == tid
+    except (ValueError, KeyError, OSError, TypeError, AttributeError):
+        return False
+
+
+def watch_command(command):
+    """Recognize the wait invocation, not an echo, a comment or a log reader."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return False
+    # Match the final simple command. Prefixing cd or environment setup is fine.
+    for index in range(len(words) - 1, -1, -1):
+        if words[index] in (";", "&&", "||", "|", "&"):
+            words = words[index + 1 :]
+            break
+    if words and words[0] == "exec":
+        words.pop(0)
+    if words and Path(words[0]).name == "env":
+        words.pop(0)
+    while words and re.match(r"[a-zA-Z_]\w*=", words[0]):
+        words.pop(0)
+    if words and re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(words[0]).name):
+        words.pop(0)
+        while words and re.fullmatch("-[BEsuI]+", words[0]):
+            words.pop(0)
+    return bool(words and Path(words[0]).name == "wait.py" and "--durable" in words[1:])
+
+
+def receipt_output(out, key, paired):
+    import wait
+
+    token = marker(key)
+    if not paired and out.startswith(token + " {"):
+        try:
+            data, _ = json.JSONDecoder().raw_decode(out[len(token) + 1 :])
+            return (
+                data["kind"] in {"file", "check", "ci", "nirvana", "yt", "yql"}
+                and wait.LABEL[data["exit_code"]] == data["status"]
+            )
+        except (ValueError, KeyError, TypeError):
+            return False
+    last = out.rstrip().split("\n")[-1].strip()
+    match = re.fullmatch(
+        r"(?:(?:nirvana|yt|yql|ci) \S+|file|check) (ready|failed|review|check_error)(?: [^\n]{1,128})? "
+        + re.escape(token),
+        last,
+    )
+    if not match:
+        return False
+    if paired:
+        return True
+    background = re.fullmatch(
+        r"Background session \d+ exited with code (\d+)\. Output tail:\n\s*"
+        + re.escape(last)
+        + r"\s*",
+        out,
+    )
+    return bool(background and wait.LABEL.get(int(background[1])) == match[1])
+
+
 def recorded(path, key):
     # Check persisted tool output, not arbitrary text in messages, logs or shell commands.
     token = marker(key).encode()
-    with path.open("rb") as f:
+    inline = set()
+    with contextlib.closing(history_lines(path)) as f:
         for line in f:
-            if token not in line:
+            if token not in line and b"--durable" not in line:
                 continue
             try:
                 e = json.loads(line)
             except ValueError:
                 continue
             p = e.get("payload", {})
+            if e.get("type") != "response_item" or not isinstance(p, dict):
+                continue
+            call = p.get("call_id")
             if (
-                e.get("type") == "response_item"
-                and p.get("type") in ("function_call_output", "custom_tool_call_output")
-                and token.decode() in str(p.get("output", ""))
+                p.get("type") == "function_call"
+                and p.get("name") == "exec_command"
+                and call
             ):
+                try:
+                    command = json.loads(p["arguments"])["cmd"]
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if (
+                    isinstance(command, str)
+                    and watch_command(command)
+                    and marker(key) not in command
+                ):
+                    inline.add(call)
+                continue
+            if p.get("type") not in ("function_call_output", "custom_tool_call_output"):
+                continue
+            out = p.get("output", "")
+            if not isinstance(out, str) or marker(key) not in out:
+                continue
+            # A paired result was already returned inside the initial yield window.
+            known = (not call and p.get("name") == "exec_command") or call in inline
+            if known and receipt_output(out, key, paired=bool(call)):
                 return True
     return False
 
@@ -282,32 +433,18 @@ def deliver(c, row, msg):
     def later(reason):
         modify(c, key, due=time.time() + 30, note=reason)
 
-    with contextlib.ExitStack() as stack:
-
-        def connect(path):
-            return RPC(
-                stack.enter_context(
-                    unix_connect(
-                        str(path),
-                        uri="ws://localhost/rpc",
-                        proxy=None,
-                        open_timeout=5,
-                        close_timeout=1,
-                    )
-                )
-            )
-
-        rpc = connect(SOCK)
+    with unix_connect(
+        str(SOCK), uri="ws://localhost/rpc", proxy=None, open_timeout=5, close_timeout=1
+    ) as ws:
+        rpc = RPC(ws)
         t = rpc.call("thread/read", threadId=tid, includeTurns=False)["thread"]
         if t["id"] != tid:
             raise ValueError("wrong chat")
-        path = Path(t["path"]).resolve()
+        path = Path(t["path"])
         if path.is_relative_to(HOME / "archived_sessions"):
             modify(c, key, state="archived")
             return
-        if not path.is_relative_to(HOME / "sessions") or not path.name.endswith(
-            tid + ".jsonl"
-        ):
+        if not same_history(path, tid):
             return later("unverified rollout")
         if recorded(path, key):
             modify(c, key, state="delivered", note="confirmed in history")
@@ -317,29 +454,21 @@ def deliver(c, row, msg):
             if time.time() - row["changed"] > 180:
                 modify(c, key, state="unknown", note="check history before retrying")
             return
+        owned = rpc.call(
+            "thread/list", currentAccountOnly=True, includedThreadIds=[tid], limit=1
+        )["data"]
+        if not any(x["id"] == tid for x in owned):
+            return later("not visible to current account")
         if t["status"]["type"] == "notLoaded":
-            owned = rpc.call(
-                "thread/list", currentAccountOnly=True, includedThreadIds=[tid], limit=1
-            )["data"]
-            if not any(x["id"] == tid for x in owned):
-                return later("not in current account")
-            # The daemon sees Desktop-owned threads as notLoaded. Opening a
-            # second writer here may lock Desktop out for the entire next job.
-            if sys.platform == "darwin" and (HOME / "fleet/desktop-enabled").is_file():
-                socket = HOME / "fleet/desktop-v2.sock"
-                if not socket.is_socket():
-                    return later("waiting for Desktop")
-                try:
-                    rpc = connect(socket)
-                except OSError:
-                    return later("waiting for Desktop")
-                t = rpc.call("thread/read", threadId=tid, includeTurns=False)["thread"]
-                if t["id"] != tid or Path(t["path"]).resolve() != path:
-                    return later("different Desktop thread")
-            if t["status"]["type"] == "notLoaded":
-                if writer(tid):
-                    return later("other writer")
-                t = rpc.call("thread/resume", threadId=tid, excludeTurns=True)["thread"]
+            # Never take over an active Desktop/CLI writer. On SSH the managed
+            # server owns the chat, including the first load after a restart.
+            if writer(tid):
+                return later("other writer")
+            if rpc.call("thread/queue/list", threadId=tid, limit=1)["data"]:
+                return later("queued input")
+            t = rpc.call("thread/resume", threadId=tid, excludeTurns=True)["thread"]
+        if t.get("path") != str(path) or not same_history(path, tid):
+            return later("history changed")
         if t["id"] != tid or t["status"]["type"] != "idle":
             return later("busy")
         if rpc.call("thread/queue/list", threadId=tid, limit=1)["data"]:

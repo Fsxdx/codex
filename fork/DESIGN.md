@@ -1,85 +1,49 @@
-# Codex fork design
+# One engine, native Desktop connections
 
-[Install and operate](README.md) · [Change log](CHANGELOG.md)
+[Operations](README.md) · [Change log](CHANGELOG.md) · [Rust patches](../docs/fork.md)
 
-The fork keeps a long operation attached to its original chat. Agents can coordinate across approved machines without turning routine status into user messages. Upgrades must preserve both properties.
-
-## Paths through the system
+The same Rust source builds the managed server on macOS and Linux. Desktop owns identity, the UI, SSH, the list of delegable hosts and all approval prompts. The fork adds background command completion and keeps large history reads from blocking metadata. It uses the upstream app-server protocol.
 
 ```mermaid
-flowchart LR
-    Mac[Mac agent] --> M[Controller MCP]
-    Peer[Linux agent] --> P[Peer MCP]
-    P -->|Local socket| L[Relay]
-    L <-->|SSH opened by controller| H[Controller hub]
-    M --> H
-    H -->|Receipt| R[(Local SQLite)]
-    H -->|Local socket or SSH proxy| A[Target app-server]
-    A --> N[Passive context]
-    A --> T[Original idle thread]
-    T -->|Final answer| R
-    W[Wait recovery] -->|Completed operation| A
+flowchart TD
+    UI[Signed Desktop] -->|SSH to 127.0.0.1| M[Mac managed server]
+    UI -->|SSH| L[Linux managed server]
+    M <-->|Desktop Unix channel| A[Native codex_app]
+    L <-->|Desktop Unix channel| A
+    R[History CLI on Mac] -->|Local control socket| M
+    R -->|Approved SSH alias and app-server proxy| L
+    W[External job checker] --> J[Private per-user journal]
+    J -->|On recovery only| S[Owning managed server]
 ```
 
-The [hub](fleet/hub.py) derives the peer identity from its SSH channel. The [relay](fleet/link.py) checks the connecting UID. The controller checks destination aliases and accepts named operations. The routing protocol grants no general RPC, shell or approval capability. Peer messages are untrusted data. Keep configuration, credentials, receipts, chat content and machine inventories outside Git. Peer traffic requires the controller to be online.
+## Interactive sessions
 
-## Which event starts work?
+Open the project through its SSH connection, including on the Mac. The local Desktop transport remains separate. It may reject a third-party binary for the built-in app tools. The signed Desktop creates the authenticated SSH channel itself. It supplies the native tool set when it opens a conversation. A headless diagnostic thread may show an empty or disabled entry until then.
 
-| Intent | Transport | What the recipient sees | How the caller finishes |
-| --- | --- | --- | --- |
-| Share a changed artifact or result | Default `mode="note"` | Model context on subsequent input, no new user turn | Receipt `noted`, no reply |
-| Delegate a concrete action | Explicit `mode="task"` | Work continues on the original thread | `wait_for_reply` by message ID |
-| Create a new chat | `create_thread` | Initial visible task | Follow the returned IDs |
-| Resume an operation | Native command completion or [recovery](operation-wait/recovery.py) | Tool result in the originating thread | Check the underlying result |
+The Mac listener runs under the login user, bound only to IPv4 loopback. A dedicated client key, a pinned host key and a private authorization file isolate the connection. Passwords, agent forwarding, PTYs, X11, tunnels, other users and TCP listening requests are denied. Desktop needs a reverse Unix socket and, in the tested version, GNU mv with the -T option. Its path is confined to this SSH environment. The system SSH service, app bundle, global shell startup files and signing policy stay unchanged.
 
-**Do not send progress pings.** A completed delegated task already has a reply. A note is useful when new information affects the next decision and no immediate action is required.
+The connection uses the user's normal home, default Codex directory, account store, project files and history. One live writer can own a thread. Existing chats keep their IDs. Release the old writer before changing the way a chat is opened. Do not copy a live SQLite database, replace a writer lock, transfer a PTY or resume an unrelated chat to read it. Different logins can see different subsets of history. Desktop stores auto-connect preferences per account.
 
-### Why notes are quiet
+## One explicit message
 
-A note uses `thread/inject_items` with an `agent_message` and explicit `retention: "default"`. Omitting retention lets the root classify plaintext mail as a wake event in [CodexThread](../codex-rs/core/src/codex_thread.rs). The distinction is covered by the [restart probe](tests/passive_note.py). Notes remain in model history and are subject to context compaction. They are unsuitable for secrets or as a durable work queue.
+The sender selects an exact host and thread and calls the built-in send tool once. Desktop can ask for approval. The recipient sees the normal sender attribution. Accepting a request and producing a reply are separate events. Preserve the receipt. An unknown outcome needs inspection before another send.
 
-An old peer omitting the mode gets a note at an updated hub. New peers use a separate note operation so an old hub rejects it. A Mac client with an old in-process hub needs a fresh MCP process. A conflicting writer can prevent delivery. A rejected or ambiguous note never falls back to the visible queue.
+[reader.py](history/reader.py) only issues read methods, aside from connection setup. It has no listener, no routing database and no ability to send a turn. It filters history for the current account and pages through full turn items. The reply path matches a typed native delegation, its sender and the returned turn ID, or a hash of the exact request in a bounded window. It rejects mixed user input, multiple delegations or multiple final answers in the same turn. Inspect the history in these cases. No assumption is made that the last answer belongs to the sender.
 
-### Continuing the original session
+A host can read its own managed server. Additional reads require explicitly configured, independently authenticated SSH access. The controller's keys and SSH destinations are not propagated to peers. A peer can address a different connected host through Desktop even when it cannot read that host through direct SSH. Request a single native reply addressed back to the sender when needed. There is no automatic forwarding service.
 
-The [hub](fleet/hub.py) checks the selected thread ID, writer and pending user queue. It resumes an unloaded thread on its daemon only when available. On macOS, the installer creates an opt-in marker under the private Codex home. A newly launched Desktop stdio server can then expose a local Fleet socket for metadata, queue checks, passive notes and tasks. A different writer retains ownership. Fleet waits for up to 30 minutes for admission. This deadline does not limit the work once admitted.
+## Completion and restart
 
-The [thread/fleet handler](../codex-rs/app-server/src/request_processors/turn_processor.rs) validates access and reserves an idle turn atomically. It delivers agent context directly to the chosen thread. A terminal still owned by that live session remains usable. A process restart cannot restore an arbitrary PTY. Unsupported servers must be upgraded. There is no fallback to another session or a visible message.
+The runtime retains a finite background command in the original conversation. It returns the exit code and a bounded tail of output once. Immediate completion produces a paired tool result. A delayed result can resume the model without adding a user message. Normal commands retain their existing behavior.
 
-- The [event path](../codex-rs/core/src/session/mod.rs) keeps the model context. Task text and the agent's prose stay off the visible transcript. Turn boundaries, tool activity, decisions and errors remain observable. A task may leave an empty technical turn. This is a presentation choice, not a secrecy guarantee.
-- If the user steers the turn or the model opens an interactive form, ordinary messages resume and the sender receives `interrupted` without the personal reply. A decision pending in the recipient remains there. Fleet grants no new permissions.
-- Only a matching message ID and turn ID can retrieve a reply. The server keeps the latest 16 replies per loaded thread. The controller stores retrieved results for seven days. A lost acknowledgement or a restart before collection can leave an unknown outcome. Inspect effects before retrying.
-- The controller runs up to four tasks per process. A busy session stays on the controller's waiting list. A stale sender attempting to create a snapshot or queue a visible task is rejected before delivery. Refresh its MCP process.
+[operation-wait](operation-wait/SKILL.md) records typed external operation IDs, deadlines and one lock per watch. The local recovery job uses the private journal independently of the history CLI. It can recover a status check and never resubmits the external job. A revived checker receives the original deadline. A lost arbitrary command cannot safely be replayed.
 
-### Delivery and recovery
+Before delivery, recovery checks the thread ID against the rollout filename and its session metadata. A reverted history may have a second UUID. Codex may report a logical JSONL path while the file on disk has an additional zstd suffix. The checker reads either representation without materializing the history. It recognizes the output of the original wait command, a background completion with matching exit code or a retained recovery result. A log line copied into the chat cannot confirm delivery.
 
-- The hub reserves a unique message ID before submission. Only the originating machine can query that receipt. Replaying the same ID returns the receipt. A new tool invocation creates a new ID.
-- Use `wait_for_reply(message_id)` for a task. The returned turn ID belongs to the requested thread. Legacy receipts retain client message ID matching. Concurrent tasks cannot claim the last answer in a chat. A missing acknowledgement requires inspection before resubmission.
-- A note has no turn ID. A lost acknowledgement can leave `note_unknown`. Do not automatically create another message.
-- Durable waits store a local operation identity and deadline. Recovery checks the saved result and thread ownership before resuming delivery. It never reruns an arbitrary user command. A new task and a recovered result use separate paths.
+If the receipt is absent, recovery checks visibility to the current account, writer ownership, queue and thread state. It defers a busy or unavailable owner. An uncertain dispatch stays pending verification and eventually requires inspection. A simultaneous user turn can accept the tool result during the race between the last check and submission. No retry loop is allowed.
 
-### Desktop ownership after a restart
+## Release boundaries
 
-For an opted-in Mac, the background daemon and the Desktop stdio server share the same history and writer locks. An unloaded thread on one server may be open on the other. The recovery service first confirms the receipt, account and path. When the daemon does not own the thread, it leaves a completed wait pending until Desktop is available. The private versioned socket only accepts a same-ID resume without overrides and a bounded operation-wait tool result in addition to the existing Fleet methods. The owner checks for queued input before delivery.
+Verify the Git tree, version and executable SHA-256 separately. A release must pass the isolated probes on every platform and keep the prior package for rollback. The coordinator checks loaded threads, pending input and background terminals twice before switching. An idle chat can still own a process. A server restart destroys terminal handles. Keep busy machines on the previous build until they drain. Recheck actual Desktop tool availability after reconnecting, separately from the package health checks.
 
-On an opted-in Mac, a task for an unloaded chat waits up to the admission deadline for Desktop. If the owner remains unavailable the task is rejected. A note for such a chat fails immediately. A thread already running on the daemon stays there. Never unlink writer locks or terminate open terminals to force a handover. During transition from the older Desktop build, stored results wait for a full Desktop relaunch. Ordinary native waits still wake their owning process directly.
-
-## Upgrade boundaries
-
-1. Port changes from the previous verified source to a stable upstream Rust tag. Review unresolved conflicts. Keep machine configuration out of the patch.
-2. Build both platforms. Run [isolated probes](updater/probe.sh) including silent delivery, wake, recovery and rollback. A version string alone cannot identify a fork binary.
-3. [Activate](updater/activate.py) an idle daemon first. Verify executable digest and RPC health. Defer busy hosts and restore the previous package if health checks fail.
-4. Record the running daemon, Desktop process and installed Python tools separately. Desktop picks up the configured CLI on the next full launch. Publishing Git refs is separate from activating binaries.
-
-The Fleet tools expose app-server features through MCP. Desktop-only UI, direct access to another session’s PTY, voice and signing identity remain outside this interface. See the [operator guide](README.md) for installation, limitations and rollback.
-
-## Evidence required for changes
-
-| Risk | Check |
-| --- | --- |
-| A status looks like user input or starts a model turn | One initial model request, no new visible turn, exactly one note in the next request after restart |
-| A delayed response is misattributed | Unchanged history, empty queues and exact task replies on [all six routes](tests/routes.py) |
-| A lost acknowledgement produces duplicate work | Repeat the same ID and confirm no second submission |
-| A release interrupts work | Verify busy deferral, isolated rollback and running executable identity |
-
-Update this page when a contract changes. Append a dated entry to the change log with the check performed and the remaining limitation. Keep deployment details in the operator's private journal.
+Before reverting a failed release, check again for work admitted after startup. A new task or uncertain connection stops the rollout with `rollback_blocked`. Inspect the current daemon and saved package before proceeding. A failed startup without a control socket or daemon PID can roll back immediately.

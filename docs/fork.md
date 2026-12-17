@@ -1,4 +1,4 @@
-# Linux app-server fork
+# macOS and Linux app-server fork
 
 This patch series starts at `rust-v0.178.0`. It keeps the upstream RPC schema and version number. Use the Git SHA and executable checksum to identify a local build.
 
@@ -16,11 +16,11 @@ An inline result has no second delivery. The default stays off. Terminating the 
 
 ## Recovery for operation waits
 
-The optional fork/operation-wait module works with the existing binary. It needs Python 3.11+, websockets 16 in the local codex-fleet virtual environment, the default Codex home, and a running managed app-server. The adapters for external services also need the configured local MCP client. Run python3 fork/operation-wait/install.py as the desktop or daemon user to install the skill and the per-user launchd or systemd timer. Review the site-specific adapters before deployment.
+The optional fork/operation-wait module works with the existing binary. It needs Python 3.11+, websockets 16 in the dedicated codex-fork/runtime environment, the default Codex home, and a running managed app-server. The adapters for external services also need the configured local MCP client. Follow the [installation guide](../fork/README.md) as the desktop or daemon user to install the skill and the per-user launchd or systemd timer. Review the site-specific adapters before deployment.
 
-Use wait.py --once first. For pending operations start wait.py --durable with run_in_background. The command needs write access to ~/.local/state/codex-operation-wait. A per-watch file lock prevents races between the original process and recovery. The recovery timer rechecks typed operation IDs until the original deadline, then submits retained tool output to the original thread through the local socket. Delivery waits for a free writer. An ambiguous dispatch without a durable receipt is marked unknown for inspection instead of being repeated. A generic check is never replayed automatically. Its interruption triggers a request to verify the resource again. Ordinary shell commands have no recovery guarantee.
+Use wait.py --once first. For pending operations start wait.py --durable with run_in_background. The command needs write access to ~/.local/state/codex-operation-wait. A per-watch file lock prevents races between the original process and recovery. The recovery timer rechecks typed operation IDs until the original deadline, then submits retained tool output to the original thread through the local socket. Delivery waits for a free writer, an empty submission queue and a thread visible to the current account. A completed inline command already has a paired response and does not trigger a recovery turn. An ambiguous dispatch without a durable receipt is marked unknown for inspection instead of being repeated. A generic check is never replayed automatically. Its interruption triggers a request to verify the resource again. Ordinary shell commands have no recovery guarantee.
 
-Run test_restart.py with the absolute package binary as its first argument. Run again with native, and with native live. The tests use an isolated Codex home and a loopback model fixture. The remaining tests run via python3 -B -m unittest discover -s fork/operation-wait.
+Run test_restart.py with the absolute package binary as its first argument. Repeat with `compressed`, `native`, `native live` and `native inline`. The tests use an isolated Codex home and a loopback model fixture. The remaining tests run via python3 -B -m unittest discover -s fork/operation-wait.
 
 ## Opening large threads
 

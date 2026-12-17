@@ -224,6 +224,8 @@ if __name__ == "__main__" and "probe" not in sys.argv:
 
     folder = Path(__file__).parent.resolve()
     with isolated() as (home, calls, daemon, env):
+        if "inline" in sys.argv:
+            (home / "result").write_text("already complete")
         tid = start(home)
         env["CODEX_THREAD_ID"] = tid
         dbpath = home / ".local/state/codex-operation-wait/watches.sqlite3"
@@ -279,6 +281,22 @@ if __name__ == "__main__" and "probe" not in sys.argv:
                 )
                 raise AssertionError("no native watch")
             print("native watched", query(), len(calls), flush=True)
+            if "inline" in sys.argv:
+                assert len(calls) == 2 and query()[0][0] == "finished"
+                with closing(sqlite3.connect(dbpath)) as d, d:
+                    d.execute("update watches set due=0")
+                tick()
+                tick()
+                with client(home) as rpc:
+                    turns = rpc("thread/read", threadId=tid, includeTurns=True)[
+                        "thread"
+                    ]["turns"]
+                assert (
+                    len(turns) == 1 and len(calls) == 2 and query()[0][0] == "delivered"
+                )
+                assert len(deliveries()) == 1
+                print("PASS inline receipt, no second turn")
+                sys.exit(0)
             assert len(calls) == 2 and query()[0][0] == "native"
             if "live" in sys.argv:
                 target.write_text("external result")
@@ -319,6 +337,11 @@ if __name__ == "__main__" and "probe" not in sys.argv:
         target.write_text("external result")
         tick()
         assert query()[0][0] == "ready"
+        if "compressed" in sys.argv:
+            from test_history import compress_for_test
+
+            (path,) = (home / ".codex/sessions").rglob(f"*-{tid}.jsonl")
+            compress_for_test(path)
         daemon("start")
         with closing(sqlite3.connect(dbpath)) as d, d:
             d.execute("update watches set due=0")
@@ -339,6 +362,8 @@ if __name__ == "__main__" and "probe" not in sys.argv:
                 i["type"] == "userMessage" for i in turns[-1]["items"]
             )
         daemon("stop")
+        if "compressed" in sys.argv:
+            compress_for_test(path)
         daemon("start")
         # Simulate lost acknowledgement between dispatch and journal update.
         with closing(sqlite3.connect(dbpath)) as d, d:

@@ -9,14 +9,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path.home() / ".local/share/codex-fleet"))
 import activate
-import fleet as transport
+from activate import reader as transport
 
 ROOT = Path.home() / ".local/share/codex-fork"
 CONTROL = Path(__file__).resolve().parents[2]
 REMOTE = ".local/share/codex-fork"
-PY = "$HOME/.local/share/codex-fleet/.venv/bin/python"
+PY = "$HOME/.local/share/codex-fork/runtime/bin/python"
 
 
 def save(path, data):
@@ -24,9 +23,10 @@ def save(path, data):
 
 
 def ssh(host):
-    if host not in transport.PEERS:
+    addresses = transport.peers()
+    if host not in addresses:
         raise ValueError("Unapproved peer")
-    return [*transport.SSH, transport.HOSTS[host]]
+    return [*transport.SSH, addresses[host]]
 
 
 def remote(host, cmd, **opts):
@@ -102,7 +102,7 @@ def stage(path, version, mac, linux, builder, peer, sha):
         r"[a-f0-9]{64}", sha
     ):
         raise ValueError("Invalid release identity")
-    if builder == peer or not {builder, peer} <= transport.PEERS:
+    if builder == peer or not {builder, peer} <= set(transport.peers()):
         raise ValueError("Configure distinct builder and secondary hosts")
     packages = {
         builder: linux,

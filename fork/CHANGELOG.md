@@ -2,6 +2,19 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-17 · Use native Desktop actions on macOS and Linux
+
+The managed servers use the same Rust sources and the upstream app-server protocol. Desktop supplies `codex_app` over SSH, including on a Mac connected to itself. This replaces the Fleet MCP, its relay, private message methods and hidden task delivery. Unload the previous relay and move any pending deployment of the old build out of the updater before using the new installation. Preserve old receipts for reconciliation.
+
+- Kept background command completion and the large-thread read patches. The application bundle and signing policy are unchanged. The Mac SSH installer uses a private loopback listener and the existing user profile.
+- Added a read-only history command with current-account filtering, unique thread IDs, terminal output and reply lookup. A returned turn ID identifies the recipient turn. Verify a single typed delegation and its final answer before accepting a result. A busy turn may also contain input from the user.
+- Decoupled operation recovery from message delivery. Check the original session metadata for normal, reverted and compressed histories. Recognize an inline completion and a retained background result without replaying either. Keep a pending result for its original account.
+- Check for new work before automatic rollback. A live terminal, active turn, queued submission or uncertain daemon state blocks the switch back.
+- Tested real native delegation in a three-host ring with relays stopped. On each host a finite command produced one matching return without a user message. The isolated suite covers daemon restarts, duplicate suppression, lost acknowledgements and rollback. Check the actual binary and native tools separately after a live switch.
+- Desktop can request approval and shows explicit messages. A direct local UI session can lack the built-in tools. Opening an SSH project on the Mac preserves the profile and does not transfer a live writer. Cross-host reads need independent SSH access. The reader does not send an answer on behalf of another session.
+
+The entries below describe older builds. Their Fleet commands, sockets and configuration no longer apply.
+
 ## 2026-12-16 · Read YT operation results in both provider formats
 
 The YT provider can return an operation as a JSON string containing serialized JSON. A completed operation previously produced a check error. The initial check and recovery now accept either format and validate the operation ID and state. A malformed response or a different ID still fails the check.

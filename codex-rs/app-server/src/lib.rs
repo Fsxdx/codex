@@ -447,37 +447,6 @@ fn log_format_from_env() -> LogFormat {
     LogFormat::from_env_value(value.as_deref())
 }
 
-// Keep recovery on the Desktop writer. Reject ordinary turns, alternate
-// histories, arbitrary tools, and all configuration or permission overrides.
-#[cfg(target_os = "macos")]
-fn desktop_recovery_request(method: &str, params: Option<&serde_json::Value>) -> bool {
-    let Some(p) = params else { return false };
-    let Some(tid) = p["threadId"].as_str() else {
-        return false;
-    };
-    if uuid::Uuid::parse_str(tid).is_err() {
-        return false;
-    }
-    match method {
-        "thread/resume" => p == &serde_json::json!({"threadId":tid, "excludeTurns":true}),
-        "turn/start" => {
-            let Some(text) = p["toolOutput"]["output"].as_str() else {
-                return false;
-            };
-            text.len() <= 12000
-                && text
-                    .strip_prefix("operation-wait/")
-                    .and_then(|s| s.split_once(" {"))
-                    .is_some_and(|(id, _)| uuid::Uuid::parse_str(id).is_ok())
-                && p == &serde_json::json!({
-                    "threadId":tid, "input":[],
-                    "toolOutput":{"name":"exec_command","output":text,"retain":true}
-                })
-        }
-        _ => false,
-    }
-}
-
 pub async fn run_main(
     arg0_paths: Arg0DispatchPaths,
     cli_config_overrides: CliConfigOverrides,
@@ -897,75 +866,6 @@ pub async fn run_main_with_transport_options(
             )
             .await?;
             transport_accept_handles.push(handle);
-            // An opted-in Desktop owns loaded chats itself. Expose only Fleet
-            // operations over a private Unix socket, never a second writer.
-            #[cfg(target_os = "macos")]
-            if default_analytics_enabled
-                && config
-                    .codex_home
-                    .join("fleet/desktop-enabled")
-                    .as_path()
-                    .is_file()
-            {
-                let (tx, mut rx) = mpsc::channel::<TransportEvent>(CHANNEL_CAPACITY);
-                let path = config.codex_home.join("fleet/desktop-v2.sock");
-                match start_control_socket_acceptor(
-                    path,
-                    tx,
-                    transport_shutdown_token.clone(),
-                    DaemonShutdownAccess::Disabled,
-                    WebSocketCompression::Plain,
-                )
-                .await
-                {
-                    Ok(acceptor) => {
-                        transport_accept_handles.push(acceptor);
-                        let forward = transport_event_tx.clone();
-                        transport_accept_handles.push(tokio::spawn(async move {
-                            while let Some(event) = rx.recv().await {
-                                let allowed = match &event {
-                                    TransportEvent::ConnectionOpened { .. }
-                                    | TransportEvent::ConnectionClosed { .. } => true,
-                                    TransportEvent::IncomingMessage {
-                                        message: JSONRPCMessage::Request(req),
-                                        ..
-                                    } => {
-                                        matches!(
-                                            req.method.as_str(),
-                                            "initialize" | "thread/fleet" | "thread/queue/list"
-                                        ) || desktop_recovery_request(req.method.as_str(), req.params.as_ref())
-                                        || (req.method == "thread/inject_items" && req.params.as_ref()
-                                            .and_then(|v| v.get("items")).and_then(serde_json::Value::as_array)
-                                            .is_some_and(|items| matches!(items.as_slice(), [note] if
-                                                note["retention"]=="default" && note["item"]["type"]=="agent_message"
-                                                && note["item"]["recipient"]=="/root"
-                                                && note["item"]["author"].as_str().is_some_and(|name|name.starts_with("/root/fleet_"))
-                                                && note["item"]["content"].as_array().is_some_and(|parts|
-                                                    matches!(parts.as_slice(),[text] if text["type"]=="input_text"))
-                                            )))
-                                        || (req.method == "thread/read"
-                                            && req
-                                                .params
-                                                .as_ref()
-                                                .and_then(|v| v.get("includeTurns"))
-                                                .and_then(serde_json::Value::as_bool)
-                                                == Some(false))
-                                    }
-                                    TransportEvent::IncomingMessage {
-                                        message: JSONRPCMessage::Notification(n),
-                                        ..
-                                    } => n.method == "initialized",
-                                    _ => false,
-                                };
-                                if allowed && forward.send(event).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }));
-                    }
-                    Err(error) => tracing::warn!(%error,"Fleet Desktop socket unavailable"),
-                }
-            }
         }
         AppServerTransport::UnixSocket { socket_path } => {
             let accept_handle = start_control_socket_acceptor(

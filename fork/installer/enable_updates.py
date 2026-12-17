@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path.home() / ".local/share/codex-fork"
 AUTO = ROOT / "auto"
 SRC = Path(__file__).resolve().parents[2]
-PY = ROOT.parent / "codex-fleet/.venv/bin/python"
+PY = ROOT / "runtime/bin/python"
 LABEL = "local.codex-fork.updater"
 
 
@@ -39,7 +39,7 @@ def main():
     parser.add_argument("--rollout", type=Path)
     args = parser.parse_args()
     hosts = [args.builder, args.secondary]
-    conf = json.loads((PY.parents[2] / "hosts.json").read_text())
+    conf = json.loads((Path.home() / ".config/codex-fork/hosts.json").read_text())
     if len(set(hosts)) != 2 or not set(hosts) <= set(conf["peers"]):
         raise ValueError("Select two distinct peer aliases")
     os.umask(0o077)

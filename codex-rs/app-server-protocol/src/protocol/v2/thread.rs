@@ -1982,28 +1982,6 @@ pub struct ThreadInjectItemsParams {
 #[ts(export_to = "v2/")]
 pub struct ThreadInjectItemsResponse {}
 
-/// Submit delegated work when the original thread is idle, or read its result.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct ThreadFleetParams {
-    pub thread_id: String,
-    pub message_id: String,
-    #[ts(optional = nullable)]
-    pub message: Option<String>,
-    #[ts(optional = nullable)]
-    pub turn_id: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export_to = "v2/")]
-pub struct ThreadFleetResponse {
-    pub status: String,
-    pub turn_id: Option<String>,
-    pub answer: Option<String>,
-}
-
 /// Prepare an approved plan for the first turn of a fresh thread.
 #[derive(Serialize, Deserialize, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
