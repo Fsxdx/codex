@@ -71,6 +71,59 @@ class Reader(unittest.TestCase):
             )
             self.assertEqual(api.pages.call_args.kwargs["sortDirection"], "desc")
 
+    def test_named_search_includes_side_chats_and_preserves_parent(self):
+        with (
+            patch.object(reader.sys, "argv", ["reader", "list", "--search", "demo"]),
+            patch.object(reader, "connect") as conn,
+        ):
+            api = conn.return_value.__enter__.return_value
+            api.pages.return_value = [{"id": TID, "attachedToThreadId": SOURCE}]
+            result = reader.main()
+            self.assertTrue(api.pages.call_args.kwargs["includeAttachedThreads"])
+            self.assertEqual(result[0]["attachedToThreadId"], SOURCE)
+
+    def test_parent_listing_excludes_unrelated_chats(self):
+        with (
+            patch.object(
+                reader.sys, "argv", ["reader", "list", "--attached-to", SOURCE]
+            ),
+            patch.object(reader, "connect") as conn,
+        ):
+            api = conn.return_value.__enter__.return_value
+            api.pages.return_value = [
+                {"id": TID, "attachedToThreadId": SOURCE},
+                {"id": OTHER},
+            ]
+            self.assertEqual([x["id"] for x in reader.main()], [TID])
+            self.assertEqual(api.pages.call_args.kwargs["attachedToThreadId"], SOURCE)
+            self.assertFalse(api.pages.call_args.kwargs.get("includeAttachedThreads"))
+
+    def test_child_requires_its_own_scope_and_exact_parent(self):
+        for parent in (SOURCE, OTHER, None):
+            ws = Mock()
+            ws.recv.side_effect = [
+                json.dumps({"id": 1, "result": {"data": []}}),
+                json.dumps(
+                    {
+                        "id": 2,
+                        "result": {"data": [{"id": TID, "attachedToThreadId": parent}]},
+                    }
+                ),
+            ]
+            api = reader.Reader(ws)
+            if parent == SOURCE:
+                self.assertEqual(api.include(TID, SOURCE)["id"], TID)
+            else:
+                with self.assertRaises(reader.Refused):
+                    api.include(TID, SOURCE)
+            for call in ws.send.call_args_list:
+                request = json.loads(call.args[0])
+                self.assertEqual(request["method"], "thread/list")
+                params = request["params"]
+                self.assertEqual(params["attachedToThreadId"], SOURCE)
+                self.assertTrue(params["currentAccountOnly"])
+                self.assertEqual(params["includedThreadIds"], [TID])
+
     def test_limit_zero_is_invalid(self):
         with (
             patch.object(reader.sys, "argv", ["reader", "list", "--limit", "0"]),

@@ -13,6 +13,7 @@ fi
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex" native inline
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex"
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex" compressed
+"$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex" side
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex" native live
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex" native
 "$py" -B scripts/check_background_wake.py "$pkg/bin/codex"

@@ -208,12 +208,42 @@ class History(unittest.TestCase):
         cold.symlink_to(real)
         self.assertFalse(r.same_history(self.file, TID))
 
-    def simulate(self, state, queue, visible, locked, receipt, cold=False):
+    def test_side_chat_recovery_checks_exact_relation_and_account(self):
+        for visible, relation, reason in [
+            (True, OTHER, "queued input"),
+            (True, KEY, "not visible to current account"),
+            (False, OTHER, "not visible to current account"),
+        ]:
+            with self.subTest(visible=visible, relation=relation):
+                result = self.simulate(
+                    "notLoaded",
+                    True,
+                    visible,
+                    False,
+                    False,
+                    parent=OTHER,
+                    listed_parent=relation,
+                )
+                self.assertEqual(result, reason)
+
+    def simulate(
+        self,
+        state,
+        queue,
+        visible,
+        locked,
+        receipt,
+        cold=False,
+        parent=None,
+        listed_parent=None,
+    ):
         try:
             from websockets.sync.client import unix_connect  # noqa: F401
         except ImportError:
             self.skipTest("requires websockets")
         thread = {"id": TID, "path": str(self.file), "status": {"type": state}}
+        if parent:
+            thread["attachedToThreadId"] = parent
         calls = []
 
         def reply(method, **kwargs):
@@ -222,7 +252,10 @@ class History(unittest.TestCase):
                 return {"thread": thread}
             if method == "thread/list":
                 self.assertIs(kwargs["currentAccountOnly"], True)
-                return {"data": [thread] if visible else []}
+                self.assertEqual(kwargs["includedThreadIds"], [TID])
+                self.assertEqual(kwargs.get("attachedToThreadId"), parent)
+                listed = dict(thread, attachedToThreadId=listed_parent)
+                return {"data": [listed] if visible else []}
             if method == "thread/queue/list":
                 return {"data": [{}] if queue else []}
             raise AssertionError(method)
@@ -259,3 +292,4 @@ class History(unittest.TestCase):
             self.assertNotEqual(row["note"], "unverified rollout")
             self.assertNotIn("turn/start", calls)
             self.assertNotIn("thread/resume", calls)
+            return row["note"]

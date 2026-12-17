@@ -2,6 +2,12 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-18 · Find side chats and recover their waits
+
+The default thread list omitted attached chats even when given their exact IDs. A named search now requests side chats as well. Use `--attached-to` with the returned parent ID when listing children, reading a side chat, inspecting its terminal or checking a reply. All queries keep the current account filter.
+
+Recovery now verifies both IDs before waking a side chat. The isolated test restarts the server twice and simulates a lost acknowledgement. The child receives one result without a user message and the original parent turn stays unchanged. The fixture and compressed history checks passed on macOS and Linux. A side chat from another login must still wait for that login.
+
 ## 2026-12-17 · Resolve Desktop destinations by name
 
 `codex-history hosts --desktop` lists the configured destination IDs for native requests. Use the ID from the actual Desktop connection, especially when two managed connections point to similar hosts. Recheck the mapping after replacing a connection. The command makes no network requests and leaves the direct SSH read permissions in `codex-history hosts` unchanged.

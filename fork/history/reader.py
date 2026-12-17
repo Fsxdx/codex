@@ -154,14 +154,20 @@ class Reader:
             seen.add(cursor)
         raise Refused("Page budget exceeded. Narrow the search.")
 
-    def include(self, tid):
+    def include(self, tid, parent=None):
+        relation = {"attachedToThreadId": valid(parent)} if parent is not None else {}
         for archived in (False, True):
             for t in self.pages(
-                "thread/list", archived=archived, includedThreadIds=[valid(tid)]
+                "thread/list",
+                archived=archived,
+                includedThreadIds=[valid(tid)],
+                **relation,
             ):
-                if t["id"] == tid:
+                if t["id"] == tid and t.get("attachedToThreadId") == parent:
                     return t
-        raise Refused("Chat not listed for the current account on this host")
+        raise Refused(
+            "Chat not listed for this account and host. For a side chat supply --attached-to PARENT_ID."
+        )
 
     def turns(self, tid, limit):
         seen = set()
@@ -367,6 +373,7 @@ def main():
     parser.add_argument("thread", nargs="?")
     parser.add_argument("--host", default="local")
     parser.add_argument("--search")
+    parser.add_argument("--attached-to", help="Parent thread ID for a side chat")
     parser.add_argument("--archived", action="store_true")
     parser.add_argument(
         "--desktop",
@@ -380,6 +387,10 @@ def main():
     args = parser.parse_args()
     if args.desktop and args.action != "hosts":
         parser.error("--desktop applies only to hosts")
+    if args.attached_to is not None:
+        if args.action in ("hosts", "digest"):
+            parser.error("--attached-to requires a chat action")
+        valid(args.attached_to)
     if args.action == "hosts":
         return desktop_ids() if args.desktop else ["local", *peers()]
     if args.action == "digest":
@@ -397,26 +408,43 @@ def main():
         if args.action == "list":
             data = []
             seen = set()
+            relation = {}
+            if args.attached_to:
+                relation["attachedToThreadId"] = args.attached_to
+            elif args.search and args.search.strip():
+                relation["includeAttachedThreads"] = True
             for t in r.pages(
                 "thread/list",
                 archived=args.archived,
                 searchTerm=args.search,
                 sortKey="updated_at",
                 sortDirection="desc",
+                **relation,
             ):
+                if args.attached_to and t.get("attachedToThreadId") != args.attached_to:
+                    continue
                 # The server may return several rollouts per thread. Keep the
                 # most recent entry and apply the requested limit to IDs.
                 if t["id"] in seen:
                     continue
                 seen.add(t["id"])
                 data.append(
-                    {k: t.get(k) for k in ("id", "name", "updatedAt", "status")}
+                    {
+                        k: t.get(k)
+                        for k in (
+                            "id",
+                            "name",
+                            "updatedAt",
+                            "status",
+                            "attachedToThreadId",
+                        )
+                    }
                 )
                 if len(data) >= limit:
                     break
             return data
         tid = valid(args.thread)
-        r.include(tid)
+        r.include(tid, args.attached_to)
         turns = r.turns(tid, limit)
         if args.action == "reply":
             return reply(turns, args.source, args.turn, args.digest)

@@ -454,10 +454,21 @@ def deliver(c, row, msg):
             if time.time() - row["changed"] > 180:
                 modify(c, key, state="unknown", note="check history before retrying")
             return
+        # A normal listing excludes side chats even with an explicit ID.
+        parent = t.get("attachedToThreadId")
+        relation = (
+            {"attachedToThreadId": str(UUID(parent))} if parent is not None else {}
+        )
         owned = rpc.call(
-            "thread/list", currentAccountOnly=True, includedThreadIds=[tid], limit=1
+            "thread/list",
+            currentAccountOnly=True,
+            includedThreadIds=[tid],
+            limit=1,
+            **relation,
         )["data"]
-        if not any(x["id"] == tid for x in owned):
+        if not any(
+            x["id"] == tid and x.get("attachedToThreadId") == parent for x in owned
+        ):
             return later("not visible to current account")
         if t["status"]["type"] == "notLoaded":
             # Never take over an active Desktop/CLI writer. On SSH the managed
@@ -467,7 +478,11 @@ def deliver(c, row, msg):
             if rpc.call("thread/queue/list", threadId=tid, limit=1)["data"]:
                 return later("queued input")
             t = rpc.call("thread/resume", threadId=tid, excludeTurns=True)["thread"]
-        if t.get("path") != str(path) or not same_history(path, tid):
+        if (
+            t.get("attachedToThreadId") != parent
+            or t.get("path") != str(path)
+            or not same_history(path, tid)
+        ):
             return later("history changed")
         if t["id"] != tid or t["status"]["type"] != "idle":
             return later("busy")

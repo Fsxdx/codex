@@ -227,6 +227,41 @@ if __name__ == "__main__" and "probe" not in sys.argv:
         if "inline" in sys.argv:
             (home / "result").write_text("already complete")
         tid = start(home)
+        if "side" in sys.argv:
+            assert "native" not in sys.argv
+            parent = tid
+            with client(home) as rpc:
+                child = rpc(
+                    "thread/fork",
+                    threadId=parent,
+                    attachToSource=True,
+                    excludeTurns=True,
+                )["thread"]
+                tid = child["id"]
+                assert tid != parent and child["attachedToThreadId"] == parent
+                assert not rpc(
+                    "thread/list", includedThreadIds=[tid], currentAccountOnly=True
+                )["data"]
+                (side,) = rpc(
+                    "thread/list",
+                    attachedToThreadId=parent,
+                    includedThreadIds=[tid],
+                    currentAccountOnly=True,
+                )["data"]
+                assert side["id"] == tid and side["attachedToThreadId"] == parent
+        with client(home) as rpc:
+            baseline = rpc("thread/read", threadId=tid, includeTurns=True)["thread"]
+            original_ids = [t["id"] for t in baseline["turns"]]
+            assert baseline["id"] == tid
+            if "side" in sys.argv:
+                # The fork can inherit model context without a visible user turn.
+                assert baseline["attachedToThreadId"] == parent
+                before_parent = rpc("thread/read", threadId=parent, includeTurns=True)[
+                    "thread"
+                ]
+                (parent_turn,) = before_parent["turns"]
+            else:
+                assert len(original_ids) == 1
         env["CODEX_THREAD_ID"] = tid
         dbpath = home / ".local/state/codex-operation-wait/watches.sqlite3"
 
@@ -355,12 +390,20 @@ if __name__ == "__main__" and "probe" not in sys.argv:
             and "ready" in str(tools[0])
         )
         with client(home) as rpc:
-            turns = rpc("thread/read", threadId=tid, includeTurns=True)["thread"][
-                "turns"
-            ]
-            assert len(turns) == 2 and not any(
-                i["type"] == "userMessage" for i in turns[-1]["items"]
-            )
+            after = rpc("thread/read", threadId=tid, includeTurns=True)["thread"]
+            assert after["id"] == tid
+            turns = after["turns"]
+            assert [v["id"] for v in turns] == [*original_ids, query()[0][2]]
+            assert turns[-1]["status"] == "completed"
+            assert not any(i["type"] == "userMessage" for i in turns[-1]["items"])
+            if "side" in sys.argv:
+                assert after["attachedToThreadId"] == parent
+                original = rpc("thread/read", threadId=parent, includeTurns=True)[
+                    "thread"
+                ]
+                assert [v["id"] for v in original["turns"]] == [parent_turn["id"]]
+                assert not rpc("thread/queue/list", threadId=tid)["data"]
+                print("PASS side chat only, parent unchanged")
         daemon("stop")
         if "compressed" in sys.argv:
             compress_for_test(path)

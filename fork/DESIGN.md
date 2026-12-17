@@ -26,6 +26,10 @@ The connection uses the user's normal home, default Codex directory, account sto
 
 ## One explicit message
 
+Keep Desktop host IDs in the private configuration, separate from the direct SSH read permissions. A label helps resolve a destination. The connected Desktop decides whether that destination is available.
+
+Default discovery excludes attached chats, even with an explicit ID. Named searches include them. To read a side chat, filter by the parent relationship and verify the child ID and current account. Recovery uses the same relationship from the original chat metadata and checks it after resume. Only the child can receive its own pending result.
+
 The sender selects an exact host and thread and calls the built-in send tool once. Desktop can ask for approval. The recipient sees the normal sender attribution. Accepting a request and producing a reply are separate events. Preserve the receipt. An unknown outcome needs inspection before another send.
 
 [reader.py](history/reader.py) only issues read methods, aside from connection setup. It has no listener, no routing database and no ability to send a turn. It filters history for the current account and pages through full turn items. The reply path matches a typed native delegation, its sender and the returned turn ID, or a hash of the exact request in a bounded window. It rejects mixed user input, multiple delegations or multiple final answers in the same turn. Inspect the history in these cases. No assumption is made that the last answer belongs to the sender.
