@@ -2,6 +2,12 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-17 · Verify existing chats before upgrading
+
+The release probe opens a named conversation in a temporary profile with the previous CLI. The candidate must read that conversation and respect the existing writer. Once the original process leaves, the candidate resumes the same ID and appends exactly one turn. After reconnecting, both original turn IDs must remain in order, the queue must be empty and the test model must have received exactly two requests.
+
+The fixture passed with the previous macOS package and both Linux versions in use. It never uses live credentials or conversations.
+
 ## 2026-12-17 · Use native Desktop actions on macOS and Linux
 
 The managed servers use the same Rust sources and the upstream app-server protocol. Desktop supplies `codex_app` over SSH, including on a Mac connected to itself. This replaces the Fleet MCP, its relay, private message methods and hidden task delivery. Unload the previous relay and move any pending deployment of the old build out of the updater before using the new installation. Preserve old receipts for reconciliation.

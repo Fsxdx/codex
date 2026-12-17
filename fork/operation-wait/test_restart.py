@@ -81,7 +81,7 @@ def scratch():
 
 
 @contextmanager
-def isolated(respond=None):
+def isolated(respond=None, *, binary=None):
     with (
         scratch() as tmp,
         http.server.HTTPServer(("127.0.0.1", 0), Fixture) as server,
@@ -115,7 +115,7 @@ def isolated(respond=None):
         def daemon(*args):
             return json.loads(
                 subprocess.check_output(
-                    [BINARY, "app-server", "daemon", *args],
+                    [binary or BINARY, "app-server", "daemon", *args],
                     env=env,
                     cwd=home,
                     timeout=35,

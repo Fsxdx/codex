@@ -17,6 +17,7 @@ fi
 "$py" -B fork/operation-wait/test_restart.py "$pkg/bin/codex" native
 "$py" -B scripts/check_background_wake.py "$pkg/bin/codex"
 "$py" -B fork/tests/check_open.py "$PWD" "$pkg/bin/codex"
+"$py" -B fork/tests/check_upgrade.py "$HOME/.codex/packages/app-server-daemon/current/bin/codex" "$pkg/bin/codex"
 case "$(uname -s)" in
   Darwin) probe=fork/tests/check_mac_daemon.py ;;
   Linux) probe=scripts/check_daemon_package.py ;;
