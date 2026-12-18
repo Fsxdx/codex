@@ -58,6 +58,8 @@ The CLI never sends a turn or takes a writer lock. Use Desktop's native tools to
 
 If the login changes during a read, confirm the active account and repeat only the read. The recovery service cooperates with the existing `codex-accounts` lock when available. It never switches profiles or copies credentials. A pending notification can wait until the owning account returns.
 
+Wait timeouts include system sleep. If a timeout elapsed while the computer slept, check the operation by its ID on wake. A review result (exit 124) reports that the wait ended. It does not imply the external operation failed.
+
 ## Release and verification
 
 Use the stable upstream tag and a clean release branch. Both platforms need an existing standalone resource package. Keep the previously accepted package available. The release builder expects its Rust toolchain, the configured dependency cache and sufficient free space. On macOS configure the user launch agent local.codex-fork.cli-path with ProgramArguments for `/bin/launchctl setenv CODEX_CLI_PATH` followed by the accepted absolute binary path.

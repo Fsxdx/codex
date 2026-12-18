@@ -295,12 +295,13 @@ def main(argv=None):
             a.id = str(UUID(a.id))
         except ValueError:
             p.error("expected an instance UUID")
+    deadline = time.time() + a.timeout
     if a.durable and not a.once:
         import recovery
 
         try:
-            with recovery.track(a) as (finish, cancelled):
-                return monitor(a, finish, cancelled)
+            with recovery.track(a, deadline=deadline) as (finish, cancelled):
+                return monitor(a, deadline, finish, cancelled)
         except (
             OSError,
             ValueError,
@@ -315,10 +316,10 @@ def main(argv=None):
                 file=__import__("sys").stderr,
             )
             return BROKEN
-    return monitor(a)
+    return monitor(a, deadline)
 
 
-def monitor(a, finish=None, cancelled=None):
+def monitor(a, deadline, finish=None, cancelled=None):
     probe = {
         "yt": external,
         "ci": external,
@@ -328,16 +329,30 @@ def monitor(a, finish=None, cancelled=None):
         "yql": yql,
     }[a.kind]
     end = time.monotonic() + a.timeout
+
+    def remaining():
+        # A monotonic clock may pause during suspend. A wall clock can move back.
+        return min(deadline - time.time(), end - time.monotonic())
+
+    def pause(seconds):
+        # Recheck the deadline after wake without polling the provider more often.
+        while seconds > 0:
+            part = min(30, seconds, remaining())
+            if part <= 0:
+                return
+            time.sleep(part)
+            seconds -= part
+
     if a.kind == "ci" and not a.once:
         # A --once check already established the baseline.
-        time.sleep(min(a.interval, a.timeout))
+        pause(a.interval)
     errors = 0
     detail = ""
     while True:
         if cancelled and cancelled():
             print("wait cancelled")
             return 0
-        left = end - time.monotonic()
+        left = remaining()
         if left <= 0:
             rc = DEADLINE
             break
@@ -348,7 +363,7 @@ def monitor(a, finish=None, cancelled=None):
         except (Temporary, subprocess.TimeoutExpired) as exc:
             errors += 1
             detail = str(exc) if isinstance(exc, Temporary) else "probe_timeout"
-            if time.monotonic() >= end:
+            if remaining() <= 0:
                 rc = DEADLINE
                 break
             if a.once or errors >= 3:
@@ -359,15 +374,7 @@ def monitor(a, finish=None, cancelled=None):
             rc, detail = BROKEN, type(exc).__name__
         if rc != PENDING or a.once:
             break
-        time.sleep(
-            max(
-                0,
-                min(
-                    max(a.interval, getattr(a, "ci_interval", 0)),
-                    end - time.monotonic(),
-                ),
-            )
-        )
+        pause(max(a.interval, getattr(a, "ci_interval", 0)))
     receipt = finish(rc) if finish else ""
     print(
         " ".join(

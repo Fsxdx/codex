@@ -121,7 +121,7 @@ def marker(key):
 
 
 @contextlib.contextmanager
-def track(a):
+def track(a, *, deadline=None):
     if HOME != (Path.home() / ".codex").resolve():
         raise ValueError("Durable waits require the default Codex profile")
     tid = thread_id()
@@ -129,13 +129,15 @@ def track(a):
     fp = hashlib.sha256(spec.encode()).hexdigest()
     key = str(uuid4())
     now = time.time()
+    if deadline is None:
+        deadline = now + a.timeout
     with contextlib.closing(db()) as c, lock(key):
         try:
             with c:
                 c.execute(
                     """INSERT INTO watches(id,tid,fingerprint,spec,deadline,interval,due,state,changed)
                  VALUES (?,?,?,?,?,?,?,'native',?)""",
-                    (key, tid, fp, spec, now + a.timeout, a.interval, now, now),
+                    (key, tid, fp, spec, deadline, a.interval, now, now),
                 )
         except sqlite3.IntegrityError:
             row = c.execute(

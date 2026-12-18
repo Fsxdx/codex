@@ -28,6 +28,51 @@ def graph(
 
 
 class Check(unittest.TestCase):
+    def test_suspend_does_not_allow_a_late_probe(self):
+        for action, args in [
+            ("check", ["check", "dummy"]),
+            ("external", ["ci", "action", "job"]),
+        ]:
+            with (
+                self.subTest(action=action),
+                patch.object(w, "time") as clock,
+                patch.object(w, action, side_effect=[w.PENDING, w.OK]) as probe,
+            ):
+                clock.time.return_value = 1000
+                clock.monotonic.return_value = 500
+
+                def suspend(seconds):
+                    clock.time.return_value += seconds + 7200
+                    clock.monotonic.return_value += seconds
+
+                clock.sleep.side_effect = suspend
+                rc, out = self.runwait("--interval", "60", "--timeout", "120", *args)
+                self.assertEqual(rc, w.DEADLINE)
+                self.assertEqual(probe.call_count, 1 if action == "check" else 0)
+                self.assertEqual(len(out.splitlines()), 1)
+                self.assertLessEqual(clock.sleep.call_args.args[0], 30)
+
+    def test_wall_clock_rollback_never_extends_a_wait(self):
+        with (
+            patch.object(w, "time") as clock,
+            patch.object(w, "check", return_value=w.PENDING) as probe,
+        ):
+            clock.time.return_value = 1000
+            clock.monotonic.return_value = 200
+
+            def rollback(seconds):
+                clock.time.return_value -= 100
+                clock.monotonic.return_value += seconds
+                self.assertLessEqual(clock.monotonic.return_value, 265)
+
+            clock.sleep.side_effect = rollback
+            rc, _ = self.runwait(
+                "--interval", "60", "--timeout", "65", "check", "dummy"
+            )
+            self.assertEqual(rc, w.DEADLINE)
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(clock.monotonic.return_value, 265)
+
     def test_graph(self):
         for g, rc in [
             (graph(), 75),

@@ -14,6 +14,39 @@ ID = "12345678-1234-1234-1234-123456789012"
 
 
 class Recovery(unittest.TestCase):
+    def test_sleep_past_recorded_deadline_finishes_the_same_watch_once(self):
+        with (
+            patch.object(w, "time") as clock,
+            patch.object(w, "file_ready", side_effect=[w.PENDING, w.OK]) as probe,
+            patch("builtins.print") as announce,
+        ):
+            start = r.time.time()
+            clock.time.return_value = start
+            clock.monotonic.return_value = 100
+
+            def suspend(seconds):
+                clock.time.return_value += seconds + 3600
+                clock.monotonic.return_value += seconds
+
+            clock.sleep.side_effect = suspend
+            rc = w.main(
+                [
+                    "--durable",
+                    "--timeout",
+                    "120",
+                    "--interval",
+                    "60",
+                    "file",
+                    self.a.path,
+                ]
+            )
+            row = self.row()
+            self.assertEqual(row["deadline"], start + 120)
+            self.assertEqual((row["state"], row["result"], rc), ("finished", 124, 124))
+            probe.assert_called_once()
+            announce.assert_called_once()
+            self.assertIn(r.marker(row["id"]), announce.call_args.args[0])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

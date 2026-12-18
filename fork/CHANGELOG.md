@@ -2,6 +2,12 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-18 · Honor the original review time across sleep
+
+A live macOS wait kept running past the deadline in its recovery journal after a laptop slept. The process now shares that absolute deadline with recovery and retains its monotonic limit if the wall clock moves backwards. The tests simulate suspend between checks, suspend before the first CI poll, and a backward clock adjustment. The durable case checks one final receipt under the original watch ID. Processes already running keep their previous implementation until they finish.
+
+On each of the three machines the installed command reached a two-second deadline once in a temporary profile. The 59 unit tests and the isolated restart checks passed, including a compressed history, a side chat, account switching and a lost acknowledgement.
+
 ## 2026-12-18 · Preserve SSH routing when opening chat links
 
 A bare link opened a disposable chat in the local Desktop process after reconnect. The intended SSH server then refused to resume the same ID while the local process held it. History results now include a host-specific link when the destination is known. The tests cover discovered and managed SSH connections, the selected side chat, malformed IDs and missing mappings. Opening a link cannot release an existing writer.
