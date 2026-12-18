@@ -26,6 +26,74 @@ def turn(*items, status="completed", tid=TURN):
 
 
 class Reader(unittest.TestCase):
+    def setUp(self):
+        config = patch.object(reader, "host_config", return_value={})
+        self.settings = config.start()
+        self.addCleanup(config.stop)
+
+    def test_links_keep_the_ssh_destination_and_child_id(self):
+        self.settings.return_value = {
+            "desktopSelf": "desk",
+            "desktopHostIds": {
+                "desk": "remote-ssh-discovered:my-mac",
+                "east": "remote-ssh-codex-managed:" + OTHER,
+            },
+        }
+        for alias, encoded in [
+            ("local", "remote-ssh-discovered%3Amy-mac"),
+            ("east", "remote-ssh-codex-managed%3A" + OTHER),
+        ]:
+            with (
+                self.subTest(alias=alias),
+                patch.object(
+                    reader.sys,
+                    "argv",
+                    ["reader", "list", "--host", alias, "--search", "demo"],
+                ),
+                patch.object(reader, "connect") as conn,
+            ):
+                api = conn.return_value.__enter__.return_value
+                api.pages.return_value = [{"id": TID, "attachedToThreadId": SOURCE}]
+                (result,) = reader.main()
+                self.assertEqual(
+                    result["desktopLink"], f"codex://threads/{TID}?hostId={encoded}"
+                )
+                self.assertEqual(result["attachedToThreadId"], SOURCE)
+
+    def test_missing_destinations_never_suggest_a_local_link(self):
+        config = {"desktopHostIds": {"desk": "remote-ssh-discovered:my-mac"}}
+        self.settings.return_value = config
+        for action in ("read", "terminal"):
+            for alias in ("local", "east"):
+                with (
+                    self.subTest(action=action, alias=alias),
+                    patch.object(
+                        reader.sys, "argv", ["reader", action, TID, "--host", alias]
+                    ),
+                    patch.object(reader, "connect") as conn,
+                ):
+                    api = conn.return_value.__enter__.return_value
+                    api.turns.return_value = []
+                    api.pages.return_value = []
+                    self.assertIsNone(reader.main()["desktopLink"])
+        for invalid in ("unknown", "local", None, ["desk"]):
+            with self.assertRaises(reader.Refused):
+                reader.desktop_ids(dict(config, desktopSelf=invalid))
+
+    def test_link_rejects_a_malformed_thread_id(self):
+        self.settings.return_value = {
+            "desktopSelf": "desk",
+            "desktopHostIds": {"desk": "remote-ssh-discovered:my-mac"},
+        }
+        with (
+            patch.object(reader.sys, "argv", ["reader", "list"]),
+            patch.object(reader, "connect") as conn,
+        ):
+            api = conn.return_value.__enter__.return_value
+            api.pages.return_value = [{"id": TID + "?hostId=local"}]
+            with self.assertRaises((ValueError, reader.Refused)):
+                reader.main()
+
     def test_desktop_ids_do_not_confer_ssh_access(self):
         ids = {
             "east": "remote-ssh-discovered:east.example.org",

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import quote
 from uuid import UUID
 
 from websockets.exceptions import WebSocketException
@@ -70,7 +71,9 @@ def host_config():
 
 def desktop_ids(data=None):
     """Verified labels for native actions. Never use these as SSH destinations."""
-    ids = (host_config() if data is None else data).get("desktopHostIds", {})
+    if data is None:
+        data = host_config()
+    ids = data.get("desktopHostIds", {})
     if not isinstance(ids, dict):
         raise Refused("Invalid Desktop host configuration")
     seen = set()
@@ -93,7 +96,18 @@ def desktop_ids(data=None):
         ):
             raise Refused("Invalid Desktop host ID")
         seen.add(host)
+    if "desktopSelf" in data and (
+        not isinstance(data["desktopSelf"], str) or data["desktopSelf"] not in ids
+    ):
+        raise Refused("Unknown Desktop host for this machine")
     return ids
+
+
+def desktop_link(tid, destination):
+    # A bare link can select the local writer over the intended SSH server.
+    if destination is None:
+        return None
+    return f"codex://threads/{valid(tid)}?hostId={quote(destination, safe='')}"
 
 
 def peers(data=None):
@@ -196,7 +210,7 @@ class Reader:
 
 
 @contextlib.contextmanager
-def connect(host="local"):
+def connect(host="local", *, config=None):
     with contextlib.ExitStack() as stack:
         if host == "local":
             p = Path.home() / ".codex/app-server-control/app-server-control.sock"
@@ -211,7 +225,7 @@ def connect(host="local"):
                 raise Refused("Local server unavailable")
             options = {"path": str(target)}
         else:
-            allowed = peers()
+            allowed = peers(config)
             if host not in allowed:
                 raise Refused("Unknown SSH alias")
             a, b = socket.socketpair()
@@ -412,7 +426,10 @@ def main():
         parser.error("Provide a thread ID")
     if args.action == "reply" and not args.source:
         parser.error("Provide --source or CODEX_THREAD_ID")
-    with connect(args.host) as r:
+    config = host_config()
+    label = config.get("desktopSelf") if args.host == "local" else args.host
+    destination = desktop_ids(config).get(label)
+    with connect(args.host, config=config) as r:
         if args.action == "list":
             data = []
             seen = set()
@@ -447,6 +464,7 @@ def main():
                             "attachedToThreadId",
                         )
                     }
+                    | {"desktopLink": desktop_link(t["id"], destination)}
                 )
                 if len(data) >= limit:
                     break
@@ -459,7 +477,11 @@ def main():
             r.include(tid, args.attached_to)
             return answer
         terminal = args.action == "terminal"
-        view = {"thread": tid, "turns": []}
+        view = {
+            "thread": tid,
+            "desktopLink": desktop_link(tid, destination),
+            "turns": [],
+        }
         if terminal:
             loaded = tid in set(r.pages("thread/loaded/list"))
             view["loaded"] = loaded

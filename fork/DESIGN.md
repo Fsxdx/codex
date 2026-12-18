@@ -28,6 +28,8 @@ The connection uses the user's normal home, default Codex directory, account sto
 
 Keep Desktop host IDs in the private configuration, separate from the direct SSH read permissions. A label helps resolve a destination. The connected Desktop decides whether that destination is available.
 
+The history reader takes a single snapshot of the aliases and Desktop IDs. For local reads, `desktopSelf` names the corresponding SSH connection. For remote reads, the read alias is the label. The link encodes the exact host ID and the selected chat's own ID. Without a configured mapping it returns no link. Generating a link never opens a conversation. Opening one in Desktop selects a destination but cannot take ownership from another writer.
+
 Default discovery excludes attached chats, even with an explicit ID. Named searches include them. To read a side chat, filter by the parent relationship and verify the child ID and current account. Recovery uses the same relationship from the original chat metadata and checks it after resume. Only the child can receive its own pending result.
 
 The sender selects an exact host and thread and calls the built-in send tool once. Desktop can ask for approval. The recipient sees the normal sender attribution. Accepting a request and producing a reply are separate events. Preserve the receipt. An unknown outcome needs inspection before another send.

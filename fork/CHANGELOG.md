@@ -2,6 +2,12 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-18 · Preserve SSH routing when opening chat links
+
+A bare link opened a disposable chat in the local Desktop process after reconnect. The intended SSH server then refused to resume the same ID while the local process held it. History results now include a host-specific link when the destination is known. The tests cover discovered and managed SSH connections, the selected side chat, malformed IDs and missing mappings. Opening a link cannot release an existing writer.
+
+On macOS, Desktop opened an unowned copy through the generated SSH link. The managed server owned the writer, had the six native tools connected and retained the original turn with an empty queue. The earlier local writer was left untouched. The reader, installer, updater and wait test suites passed on the Mac and both Linux hosts.
+
 ## 2026-12-18 · Recheck the account before recovery and reads
 
 Changing the login during a read or a recovery could invalidate the first visibility check. Both clients now recognize account change notifications and distinguish the initial routing notification. The reader rechecks visibility before returning content. Recovery checks the owner immediately before resume and dispatch, and shares the profile switch lock when available. It keeps an uncertain dispatch for verification without sending again.

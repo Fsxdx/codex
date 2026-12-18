@@ -1,6 +1,8 @@
 {
   "addresses": {"east": "east.example.org", "west": "west.example.org"},
+  "desktopSelf": "desk",
   "desktopHostIds": {
+    "desk": "remote-ssh-discovered:codex-mac",
     "east": "remote-ssh-discovered:east.example.org",
     "west": "remote-ssh-discovered:west.example.org"
   },
