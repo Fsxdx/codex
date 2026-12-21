@@ -60,6 +60,8 @@ If the login changes during a read, confirm the active account and repeat only t
 
 Wait timeouts include system sleep. If a timeout elapsed while the computer slept, check the operation by its ID on wake. A review result (exit 124) reports that the wait ended. It does not imply the external operation failed.
 
+In an interactive Codex call, long Nirvana, YQL, YT, CI and file checks automatically register for recovery. Start with `--once` and inspect the operation and existing observers. For pending work without an observer, request a background terminal and omit `--once`. Use `--foreground` in clients without automatic wake-up. For a completed check still awaiting journal acknowledgement, use `--after operation-wait/UUID` only with the receipt actually received and after verifying that the same resource still needs monitoring. See [the wait protocol](operation-wait/SKILL.md).
+
 ## Release and verification
 
 Use the stable upstream tag and a clean release branch. Both platforms need an existing standalone resource package. Keep the previously accepted package available. The release builder expects its Rust toolchain, the configured dependency cache and sufficient free space. On macOS configure the user launch agent local.codex-fork.cli-path with ProgramArguments for `/bin/launchctl setenv CODEX_CLI_PATH` followed by the accepted absolute binary path.
@@ -71,9 +73,14 @@ bash fork/updater/mac-build.sh "$HOME/.local/share/codex-fork/mac-candidate"
 bash fork/updater/probe.sh /absolute/path/to/package
 "$py" -B fork/updater/activate.py --check
 "$py" -B fork/updater/update.py --check
+"$py" -B fork/updater/update.py --plan
 ```
 
 Use the optional updater on one Mac only. The installer for a fresh controller is `"$py" -B fork/installer/enable_updates.py --builder east --secondary west`. Stage current helper scripts on each peer before updating. Inspect state.json, rollout.json and receipts under ~/.local/share/codex-fork/auto. Stop for unexpected conflicts or failed probes. A busy host waits. An unhealthy switch attempts a rollback. A running local Desktop must be relaunched to pick up a new local CLI.
+
+Use one scheduler. Skip timer installation if an existing job invokes the controller. In `auto/state.json`, `verified_on` is the ISO calendar date of the last verified deployment and `interval_days` defaults to 14. A new installation without an acceptance date starts its window at the first normal check. The read-only `--plan` reports the latest stable tag, eligibility date or an outstanding rollout. Run the updater without options for an eligible cycle or a pending rollout. A busy host waits for a later invocation. Inspect `auto/needs-attention` and the failure log before retrying a blocked rollout.
+
+For a verified critical security or Desktop compatibility fix, preview with `--plan --urgent "$tag"`, then run with `--urgent "$tag"` only if the stable release matches. This retains all build, test, idle and rollback gates. A release announcement alone does not qualify.
 
 The isolated probe uses temporary homes and a test model. It includes an [upgrade check](tests/check_upgrade.py) with the currently installed package as the old writer. To reproduce a transition from a specific local CLI, run `"$py" -B fork/tests/check_upgrade.py "$previous/bin/codex" "$candidate/bin/codex"`. The candidate must leave the active writer alone and continue the original chat after release.
 

@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 import traceback
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -51,7 +51,76 @@ def newest(lines):
 
 
 def latest():
-    return newest(output("git", "ls-remote", "--tags", "--refs", UPSTREAM, "rust-v*"))
+    release = json.loads(
+        output(
+            "curl",
+            "-qfsS",
+            "--max-time",
+            "25",
+            "https://api.github.com/repos/openai/codex/releases/latest",
+        )
+    )
+    tag = release["tag_name"]
+    if (
+        not TAG.fullmatch(tag)
+        or release["draft"] is not False
+        or release["prerelease"] is not False
+    ):
+        raise ValueError("Expected a published stable Rust release")
+    ref = "refs/tags/" + tag
+    resolved, pin = newest(
+        output("git", "ls-remote", "--tags", "--refs", UPSTREAM, ref)
+    )
+    if resolved != tag:
+        raise ValueError("Release tag mismatch")
+    return tag, pin
+
+
+def plan(now, urgent=None):
+    """Report one decision without building, installing, or consuming the window."""
+    if (STATE.parent / "needs-attention").exists():
+        return {"action": "blocked", "state": "needs-attention"}
+    s = json.loads(STATE.read_text())
+    if PENDING.exists():
+        pending = json.loads(PENDING.read_text())
+        return {
+            "action": "blocked" if pending["state"] == "blocked" else "resume",
+            "version": pending["version"],
+            "state": pending["state"],
+        }
+    if (
+        s.get("tag_object")
+        and git(Path(s["source"]), "rev-parse", "refs/tags/" + s["tag"])
+        != s["tag_object"]
+    ):
+        raise RuntimeError("Accepted release tag differs from the recorded base")
+    tag, pin = latest()
+    if urgent and urgent != tag:
+        raise ValueError("Exception must name the current stable release")
+    old = tuple(map(int, TAG.fullmatch(s["tag"]).groups()))
+    new = tuple(map(int, TAG.fullmatch(tag).groups()))
+    if new < old:
+        raise RuntimeError("Upstream version moved backwards")
+    if new == old and git(Path(s["source"]), "rev-parse", tag) != pin:
+        raise RuntimeError("Pinned tag changed")
+    interval = s.get("interval_days", 14)
+    if type(interval) is not int or interval < 1:
+        raise ValueError("Invalid release interval")
+    start = date.fromisoformat(s.get("verified_on", str(now.date())))
+    eligible = start + timedelta(days=interval)
+    if new == old:
+        action = "current"
+    elif urgent:
+        action = "urgent"
+    else:
+        action = "due" if now.date() >= eligible else "deferred"
+    return {
+        "action": action,
+        "current": s["tag"],
+        "tag": tag,
+        "pin": pin,
+        "eligible_on": str(eligible),
+    }
 
 
 def port(src, base, tag, pin, dest):
@@ -98,9 +167,18 @@ def port(src, base, tag, pin, dest):
         ],
         cwd=src,
     )
+    # Two independent methods inserted before the same method conflict in a
+    # three-way merge. Try a contextual apply first. A failed apply is atomic.
     applied = subprocess.run(
-        ["git", "apply", "--index", "--3way", "-"], input=patch, cwd=dest, check=False
+        ["git", "apply", "--index", "-C2", "-"], input=patch, cwd=dest, check=False
     )
+    if applied.returncode:
+        applied = subprocess.run(
+            ["git", "apply", "--index", "--3way", "-"],
+            input=patch,
+            cwd=dest,
+            check=False,
+        )
     if applied.returncode:
         conflicts = git(dest, "diff", "--name-only", "--diff-filter=U").splitlines()
         if not conflicts or any(
@@ -211,60 +289,69 @@ def build(s, tag, pin):
     if git(dest, "status", "--porcelain"):
         raise RuntimeError("Build modified source")
     s["next_source"] = str(dest)
+    s["next_pin"] = pin
     r.save(STATE, s)
     r.stage(
         PENDING, version, mac, package, builder, peer, r.package_hash(builder, package)
     )
 
 
-def tick(now):
+def tick(now, urgent=None):
+    if (AUTO / "needs-attention").exists():
+        raise RuntimeError("Review the previous failure before retrying")
     s = json.loads(STATE.read_text())
-    if PENDING.exists():
-        result = r.advance(PENDING)
-        if result == "busy":
-            if now.hour >= 5 and s.get("observed") != str(now.date()):
-                tag, pin = latest()
-                s.update(observed=str(now.date()), latest=tag, tag_object=pin)
-                r.save(STATE, s)
-            return "busy"
-        if result != "verified":
-            raise RuntimeError("Rollout blocked; inspect rollout.json")
-        current = json.loads(PENDING.read_text())
-        s.update(
-            tag="rust-v" + current["version"], source=s.pop("next_source", s["source"])
-        )
+    if not PENDING.exists():
+        if not urgent and (now.hour < 5 or s.get("checked") == str(now.date())):
+            return "idle"
+        decision = plan(now, urgent)
+        s.setdefault("verified_on", str(now.date()))
+        s.update(checked=str(now.date()), latest=decision["tag"])
         r.save(STATE, s)
-        PENDING.replace(AUTO / ("receipt-" + s["tag"] + ".json"))
-    if now.hour < 5 or s.get("checked") == str(now.date()):
-        return "idle"
-    tag, pin = latest()
-    old = tuple(map(int, TAG.fullmatch(s["tag"]).groups()))
-    new = tuple(map(int, TAG.fullmatch(tag).groups()))
-    if new < old:
-        raise RuntimeError("Upstream version moved backwards")
-    if new == old and git(Path(s["source"]), "rev-parse", tag) != pin:
-        raise RuntimeError("Pinned tag changed")
-    s.update(checked=str(now.date()), latest=tag)
+        if decision["action"] in ("current", "deferred"):
+            return decision["action"]
+        build(s, decision["tag"], decision["pin"])
+    result = r.advance(PENDING)
+    if result == "busy":
+        return "busy"
+    if result != "verified":
+        raise RuntimeError("Rollout blocked. Inspect rollout.json")
+    current = json.loads(PENDING.read_text())
+    s.update(
+        tag="rust-v" + current["version"],
+        source=s.pop("next_source", s["source"]),
+        verified_on=str(now.date()),
+        checked=str(now.date()),
+    )
+    if "next_pin" in s:
+        s["tag_object"] = s.pop("next_pin")
     r.save(STATE, s)
-    if new > old:
-        build(s, tag, pin)
-        return tick(now)
-    return "current"
+    PENDING.replace(AUTO / ("receipt-" + s["tag"] + ".json"))
+    return "verified"
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--plan", action="store_true", help="read-only release decision")
+    parser.add_argument(
+        "--urgent",
+        metavar="STABLE_TAG",
+        help="one verified critical security or Desktop compatibility fix",
+    )
     args = parser.parse_args()
     if args.check:
         print(*latest())
+        return
+    if args.plan:
+        print(json.dumps(plan(datetime.now(ZoneInfo("Europe/Istanbul")), args.urgent)))
         return
     os.umask(0o077)
     with (AUTO / "job.lock").open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            result = tick(datetime.now(ZoneInfo("Europe/Istanbul")))
-            if result not in ("busy", "idle"):
+            result = tick(datetime.now(ZoneInfo("Europe/Istanbul")), args.urgent)
+            if result not in ("busy", "idle", "deferred", "current"):
                 print(result)
         except Exception:
             with (AUTO / "failure.log").open("a") as log:

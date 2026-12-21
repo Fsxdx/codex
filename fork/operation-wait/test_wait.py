@@ -28,6 +28,12 @@ def graph(
 
 
 class Check(unittest.TestCase):
+    def setUp(self):
+        # Standalone checks must never register in the invoking developer's chat.
+        env = patch.dict(w.os.environ, {"CODEX_TOOL_CALL_ID": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_suspend_does_not_allow_a_late_probe(self):
         for action, args in [
             ("check", ["check", "dummy"]),

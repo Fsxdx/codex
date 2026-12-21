@@ -40,7 +40,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     {
                         "cmd": self.server.watch,
                         "login": False,
-                        "run_in_background": True,
+                        # Exercise the paired receipt deterministically even
+                        # when Python startup exceeds the background yield.
+                        # check_background_wake.py tests the fast shell path.
+                        "run_in_background": "inline" not in sys.argv,
                     }
                 ),
             }
@@ -104,7 +107,6 @@ def isolated(respond=None, *, binary=None):
                     sys.executable,
                     "-B",
                     str(Path(__file__).with_name("wait.py").resolve()),
-                    "--durable",
                     "--interval",
                     "1",
                     "file",
@@ -270,6 +272,23 @@ if __name__ == "__main__" and "probe" not in sys.argv:
             with closing(sqlite3.connect(dbpath)) as d, d:
                 return d.execute("select state,note,turn from watches").fetchall()
 
+        def registered():
+            # A background shell can return a session ID well before its child
+            # has imported sqlite3 and committed its row. Do not create the DB.
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                if dbpath.is_file():
+                    with closing(sqlite3.connect(dbpath)) as d:
+                        if (
+                            d.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watches'"
+                            ).fetchone()
+                            and d.execute("SELECT 1 FROM watches").fetchone()
+                        ):
+                            return True
+                time.sleep(0.1)
+            return False
+
         def deliveries():
             # A path such as fork/operation-wait/wait.py also contains the prefix.
             with closing(sqlite3.connect(dbpath)) as d:
@@ -307,7 +326,7 @@ if __name__ == "__main__" and "probe" not in sys.argv:
             target,
         ]
         if "native" in sys.argv:
-            if not dbpath.is_file():
+            if not registered():
                 print(
                     [
                         str(i)[-600:]
@@ -361,8 +380,7 @@ if __name__ == "__main__" and "probe" not in sys.argv:
             sys.exit(0)
         p = subprocess.Popen(wait, env=env, cwd=home)
         try:
-            time.sleep(1)
-            assert query()[0][0] == "native"
+            assert registered() and query()[0][0] == "native"
             assert subprocess.run(wait, env=env, cwd=home, check=False).returncode == 75
             tick()
             assert len(calls) == 1 and p.poll() is None

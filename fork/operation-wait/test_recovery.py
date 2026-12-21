@@ -14,6 +14,87 @@ ID = "12345678-1234-1234-1234-123456789012"
 
 
 class Recovery(unittest.TestCase):
+    def test_uncertain_delivery_blocks_automatic_registration(self):
+        args = ["file", self.a.path]
+        with r.track(self.a) as (finish, _):
+            receipt = finish(w.DEADLINE)
+        key = self.row()["id"]
+        with closing(r.db()) as c:
+            r.modify(c, key, state="unknown")
+        Path(self.a.path).write_text("ok")
+        with (
+            patch("builtins.print"),
+            patch.dict(os.environ, {"CODEX_TOOL_CALL_ID": "call"}),
+        ):
+            self.assertEqual(w.main(args), w.BROKEN)
+            self.assertEqual(w.main(["--after", receipt, *args]), w.BROKEN)
+            self.assertEqual(w.main(["--once", *args]), w.OK)
+            self.assertEqual(self.row()["state"], "unknown")
+            with patch("sys.argv", ["recovery.py", "cancel", key]):
+                r.main()
+            self.assertEqual(self.row()["state"], "cancelled")
+            self.assertEqual(w.main(args), w.OK)
+
+    def test_consumed_deadline_can_be_renewed_before_the_recovery_tick(self):
+        args = ["file", self.a.path]
+        with r.track(self.a) as (finish, _):
+            receipt = finish(w.DEADLINE)
+        Path(self.a.path).write_text("done")
+        with patch("builtins.print"):
+            self.assertEqual(w.main(["--durable", *args]), w.BROKEN)
+            self.assertEqual(
+                w.main(["--after", receipt, "file", self.a.path + "2"]), w.BROKEN
+            )
+            self.assertEqual(self.row()["state"], "finished")
+            self.assertEqual(w.main(["--after", receipt, *args]), w.OK)
+            self.assertEqual(w.main(["--after", receipt, *args]), w.BROKEN)
+        with closing(r.db()) as c:
+            rows = c.execute(
+                "SELECT state, result FROM watches ORDER BY rowid"
+            ).fetchall()
+            self.assertEqual(
+                [tuple(row) for row in rows], [("delivered", 124), ("finished", 0)]
+            )
+            with c:
+                c.execute("UPDATE watches SET state='delivered' WHERE state='finished'")
+            with patch("builtins.print"):
+                self.assertEqual(w.main(["--after", receipt, *args]), w.BROKEN)
+            self.assertEqual(c.execute("SELECT count(*) FROM watches").fetchone()[0], 2)
+
+    def test_codex_yql_survives_without_a_flag_and_has_one_owner(self):
+        operation = "a" * 24
+        args = ["yql", operation]
+        with (
+            patch.dict(os.environ, {"CODEX_TOOL_CALL_ID": "call"}),
+            patch.object(
+                w, "mcp", return_value=f"Operation ID: {operation}\nStatus: COMPLETED"
+            ),
+            patch("builtins.print"),
+        ):
+            self.assertEqual(w.main(["--once", *args]), w.OK)
+            self.assertIsNone(self.row())
+            self.assertEqual(w.main(args), w.OK)
+            row = self.row()
+            self.assertIsNotNone(row)
+            self.assertEqual(
+                (row["tid"], row["state"], row["result"]), (ID, "finished", 0)
+            )
+            self.assertEqual(json.loads(row["spec"]), {"kind": "yql", "id": operation})
+            self.assertEqual(w.main(["--durable", *args]), w.BROKEN)
+            self.assertEqual(self.row()["id"], row["id"])
+
+    def test_local_checks_and_foreground_wait_do_not_register(self):
+        Path(self.a.path).write_text("ok")
+        with (
+            patch("builtins.print"),
+            patch.dict(os.environ, {"CODEX_TOOL_CALL_ID": "call"}),
+        ):
+            self.assertEqual(w.main(["--foreground", "file", self.a.path]), 0)
+            self.assertEqual(w.main(["check", "/usr/bin/true"]), 0)
+            os.environ.pop("CODEX_TOOL_CALL_ID")
+            self.assertEqual(w.main(["file", self.a.path]), 0)
+            self.assertIsNone(self.row())
+
     def test_sleep_past_recorded_deadline_finishes_the_same_watch_once(self):
         with (
             patch.object(w, "time") as clock,

@@ -24,6 +24,10 @@ DONE = ("delivered", "cancelled", "archived", "unknown")
 GRACE = 45
 
 
+class Unconfirmed(RuntimeError):
+    """The previous result needs reconciliation, not another observer."""
+
+
 def db():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (
@@ -131,9 +135,40 @@ def track(a, *, deadline=None):
     now = time.time()
     if deadline is None:
         deadline = now + a.timeout
+    after = getattr(a, "after", None)
+    if after:
+        previous = str(UUID(after.removeprefix("operation-wait/")))
+        if marker(previous) != after:
+            raise Unconfirmed("Expected the operation-wait/UUID from the prior result")
     with contextlib.closing(db()) as c, lock(key):
         try:
-            with c:
+            # Acknowledging a consumed result and registering its successor must
+            # be atomic with respect to the recovery service and other callers.
+            with lock(previous) if after else contextlib.nullcontext(), c:
+                c.execute("BEGIN IMMEDIATE")
+                last = c.execute(
+                    """SELECT state FROM watches WHERE tid=? AND fingerprint=?
+                    ORDER BY rowid DESC LIMIT 1""",
+                    (tid, fp),
+                ).fetchone()
+                if last and last["state"] == "unknown":
+                    raise Unconfirmed(
+                        "Uncertain delivery. Check the original history and operation "
+                        "before cancelling the old watch."
+                    )
+                if after:
+                    accepted = c.execute(
+                        """UPDATE watches SET state='delivered', changed=?, note='receipt acknowledged by owner'
+                        WHERE id=? AND tid=? AND fingerprint=? AND state IN ('finished','delivered')
+                        AND result IS NOT NULL AND rowid=(
+                          SELECT max(rowid) FROM watches WHERE tid=? AND fingerprint=?
+                        )""",
+                        (now, previous, tid, fp, tid, fp),
+                    ).rowcount
+                    if not accepted:
+                        raise Unconfirmed(
+                            "Receipt does not match a completed wait in this thread"
+                        )
                 c.execute(
                     """INSERT INTO watches(id,tid,fingerprint,spec,deadline,interval,due,state,changed)
                  VALUES (?,?,?,?,?,?,?,'native',?)""",
@@ -141,10 +176,14 @@ def track(a, *, deadline=None):
                 )
         except sqlite3.IntegrityError:
             row = c.execute(
-                "SELECT id FROM watches WHERE tid=? AND fingerprint=? AND state NOT IN ('delivered','cancelled','archived','unknown')",
+                "SELECT id,state FROM watches WHERE tid=? AND fingerprint=? AND state NOT IN ('delivered','cancelled','archived','unknown')",
                 (tid, fp),
             ).fetchone()
-            print("Already watching", row[0] if row else "")
+            if not row or row["state"] not in ("native", "checking"):
+                raise Unconfirmed(
+                    "Previous result awaiting confirmation. Check recovery.py list and the original tool output before continuing."
+                ) from None
+            print("Already watching", row["id"])
             raise SystemExit(75)
 
         def finish(rc):
@@ -365,7 +404,29 @@ def watch_command(command):
         words.pop(0)
         while words and re.fullmatch("-[BEsuI]+", words[0]):
             words.pop(0)
-    return bool(words and Path(words[0]).name == "wait.py" and "--durable" in words[1:])
+    if not words or Path(words.pop(0)).name != "wait.py":
+        return False
+    import wait
+
+    explicit = False
+    while words:
+        arg = words.pop(0)
+        if arg == "--durable":
+            explicit = True
+        elif arg in ("--timeout", "--interval") and words and words[0].isdigit():
+            words.pop(0)
+        elif arg == "--after" and words and words[0].startswith("operation-wait/"):
+            explicit = True
+            words.pop(0)
+        elif arg.startswith("--after=operation-wait/"):
+            explicit = True
+        elif re.fullmatch(r"--(timeout|interval)=\d+", arg):
+            continue
+        else:
+            return bool(words) and (
+                arg in wait.RESTORABLE or (explicit and arg == "check")
+            )
+    return False
 
 
 def receipt_output(out, key, paired):
@@ -406,7 +467,7 @@ def recorded(path, key):
     inline = set()
     with contextlib.closing(history_lines(path)) as f:
         for line in f:
-            if token not in line and b"--durable" not in line:
+            if token not in line and b"wait.py" not in line:
                 continue
             try:
                 e = json.loads(line)
@@ -614,7 +675,7 @@ def main():
         else:
             with c:
                 n = c.execute(
-                    "UPDATE watches SET state='cancelled',changed=? WHERE id=? AND tid=? AND state IN ('native','checking','ready','finished')",
+                    "UPDATE watches SET state='cancelled',changed=? WHERE id=? AND tid=? AND state IN ('native','checking','ready','finished','unknown')",
                     (time.time(), str(UUID(a.id)), tid),
                 ).rowcount
             print("cancelled" if n else "no cancellable wait")

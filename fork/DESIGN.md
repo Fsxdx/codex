@@ -44,6 +44,10 @@ The runtime retains a finite background command in the original conversation. It
 
 [operation-wait](operation-wait/SKILL.md) records typed external operation IDs, deadlines and one lock per watch. The local recovery job uses the private journal independently of the history CLI. It can recover a status check and never resubmits the external job. A revived checker receives the original deadline. A lost arbitrary command cannot safely be replayed.
 
+An interactive Codex tool call supplies both a thread ID and a tool call ID. With those IDs a long, typed status check automatically registers for recovery. A one-shot check only reads the provider. The caller still chooses whether to request a background terminal. For a foreground-only client, disable registration explicitly. Arbitrary checks require explicit registration and only retain a fingerprint.
+
+The original chat can receive a result before the next journal scan. After verifying the resource it can present the receipt with `--after` to acknowledge that result and start another bounded wait in one transaction. The receipt must name the latest completed check for the same thread and normalized resource. A concurrent or stale receipt cannot replace an observer. Uncertain delivery blocks registration until the owner reconciles it.
+
 The checker and the journal share one wall-clock deadline. The live checker also enforces a monotonic time budget. A machine can suspend its monotonic clock while asleep, and a manual wall-clock rollback can extend a wall-only wait. The earlier limit ends the wait. Between provider requests the checker rechecks its clocks in slices of up to 30 seconds. This does not add provider calls or chat events. An already running check can still finish with a real result. The user must verify the operation at review time.
 
 Before delivery, recovery checks the thread ID against the rollout filename and its session metadata. A reverted history may have a second UUID. Codex may report a logical JSONL path while the file on disk has an additional zstd suffix. The checker reads either representation without materializing the history. It recognizes the output of the original wait command, a background completion with matching exit code or a retained recovery result. A log line copied into the chat cannot confirm delivery.
@@ -58,6 +62,12 @@ When `codex-accounts` has created its private `account-profiles/.lock`, recovery
 
 ## Release boundaries
 
+The controller checks for a published stable Rust release, resolves its exact tag object and compares it with the accepted base. A newer release becomes eligible 14 calendar days after the previous deployment was verified across the hosts. An operator can name the current stable release to expedite a confirmed critical fix. The exception changes only the date gate. A partially completed rollout takes priority over a newer release and reuses the staged packages. The interval restarts only after the rollout completes.
+
+The controller uses a clean checkout and a patch relative to the accepted tag. It first tries a contextual application to preserve independent adjacent additions. Unresolved changes fall back to a three-way merge and the existing restricted conflict review. A failed stage blocks further unattended attempts. The published upstream mirror is independent of the rollout.
+
 Verify the Git tree, version and executable SHA-256 separately. A release must pass the isolated probes on every platform and keep the prior package for rollback. The coordinator checks loaded threads, pending input and background terminals twice before switching. An idle chat can still own a process. A server restart destroys terminal handles. Keep busy machines on the previous build until they drain. Recheck actual Desktop tool availability after reconnecting, separately from the package health checks.
 
 Before reverting a failed release, check again for work admitted after startup. A new task or uncertain connection stops the rollout with `rollback_blocked`. Inspect the current daemon and saved package before proceeding. A failed startup without a control socket or daemon PID can roll back immediately.
+
+Acceptance compares the executable serving the actual control socket with the managed file in addition to checking the version, SHA-256 and read RPCs. The peer PID comes from the kernel on both supported platforms. A stale PID file cannot certify a switch.

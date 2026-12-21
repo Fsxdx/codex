@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import UUID
 
 OK, FAILED, PENDING, DEADLINE, BROKEN = 0, 1, 75, 124, 125
+RESTORABLE = frozenset({"nirvana", "yql", "yt", "ci", "file"})
 LABEL = {
     OK: "ready",
     FAILED: "failed",
@@ -239,11 +240,21 @@ def check(a, timeout):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument(
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
         "--durable",
         action="store_true",
-        help="restore a lost watch in the owning Codex thread",
+        help="require recovery in the owning Codex thread (automatic for typed Codex waits)",
+    )
+    mode.add_argument(
+        "--foreground",
+        action="store_true",
+        help="wait in this process only, without journal or recovery",
+    )
+    mode.add_argument(
+        "--after",
+        help="continue the same watch after consuming its operation-wait/UUID receipt",
     )
     p.add_argument(
         "--once",
@@ -274,6 +285,8 @@ def main(argv=None):
         "check", help="read-only command: 0 ready, 75 pending, 1 failed"
     ).add_argument("argv", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
+    if a.after and a.once:
+        p.error("--after requires a new wait")
     if not 1 <= a.timeout <= 18000 or a.interval < (
         1 if a.kind in ("file", "check") else 10
     ):
@@ -296,12 +309,21 @@ def main(argv=None):
         except ValueError:
             p.error("expected an instance UUID")
     deadline = time.time() + a.timeout
-    if a.durable and not a.once:
+    automatic = (
+        not a.foreground
+        and a.kind in RESTORABLE
+        and os.environ.get("CODEX_THREAD_ID")
+        and os.environ.get("CODEX_TOOL_CALL_ID")
+    )
+    if not a.once and (a.durable or a.after or automatic):
         import recovery
 
         try:
             with recovery.track(a, deadline=deadline) as (finish, cancelled):
                 return monitor(a, deadline, finish, cancelled)
+        except recovery.Unconfirmed as e:
+            print(str(e), file=__import__("sys").stderr)
+            return BROKEN
         except (
             OSError,
             ValueError,

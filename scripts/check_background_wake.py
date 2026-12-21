@@ -133,6 +133,16 @@ def probe(binary, scenario, expected_feature):
         assert len(requests) == 2, len(requests)
         tools = json.dumps(requests[0]["tools"])
         assert ("run_in_background" in tools) == expected_feature
+        if inline:
+            # Even a shell builtin can miss the first yield on a loaded host.
+            # Only a real session handle permits a later, single completion.
+            first, = [item["output"] for item in requests[1]["input"]
+                      if item["type"] == "function_call_output" and item.get("call_id") == "watch"]
+            if "Process running with session ID " in first:
+                assert "RESULT_finished" not in first
+                wake = True
+            else:
+                assert "RESULT_finished" in first
         if not inline:
             assert not any(command_done(e) for e in history)
             if scenario == "cancel":
@@ -140,8 +150,8 @@ def probe(binary, scenario, expected_feature):
                 rpc(5, "thread/backgroundTerminals/terminate",
                     threadId=thread, processId=entry["processId"])
             (Path(tmp) / "release").touch()
-            if not any(command_done(e) for e in history):
-                wait(command_done)
+        if not any(command_done(e) for e in history):
+            wait(command_done)
         command, = [e["params"]["item"] for e in history if command_done(e)]
         if scenario != "cancel":
             assert command["exitCode"] == code and "RESULT_finished" in command["aggregatedOutput"]
@@ -162,6 +172,8 @@ def probe(binary, scenario, expected_feature):
         else:
             raise AssertionError("unexpected extra turn")
         assert len(requests) == 2 + wake
+        assert sum(map(command_done, history)) == 1
+        assert len(turns()) == 1 + wake
         assert all(t["threadId"] == thread and t["turn"]["status"] == "completed" for t in turns())
         if scenario == "success":
             snapshot = rpc(6, "thread/read", threadId=thread, includeTurns=True)["thread"]

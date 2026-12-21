@@ -188,6 +188,28 @@ class History(unittest.TestCase):
         )
         self.assertTrue(r.recorded(self.file, OTHER))
 
+        # A quick automatic check can finish in the first exec_command response.
+        auto = "00000000-0000-4000-8000-000000000022"
+        result = dict(pair, call_id="auto", output=output.replace(KEY, auto))
+        append(
+            dict(
+                command,
+                call_id="log2",
+                arguments=json.dumps({"cmd": "echo python3 wait.py file f"}),
+            )
+        )
+        append(dict(result, call_id="log2"))
+        self.assertFalse(r.recorded(self.file, auto))
+        append(
+            dict(
+                command,
+                call_id="auto",
+                arguments=json.dumps({"cmd": "python3 wait.py --interval 5 file f"}),
+            )
+        )
+        append(result)
+        self.assertTrue(r.recorded(self.file, auto))
+
     def test_already_delivered_is_confirmed_in_reverted_history(self):
         self.simulate("notLoaded", False, True, False, receipt=True)
 

@@ -2,6 +2,14 @@
 
 [Design](DESIGN.md) · [Operations](README.md)
 
+## 2026-12-21 · Recover typed waits by default and gate stable updates
+
+Long typed Codex checks register automatically. A consumed deadline can be renewed once by its owner with the exact receipt. A pending or uncertain delivery prevents a second registration. Foreground and one-shot status checks remain available. Arbitrary shell commands are never replayed.
+
+Stable release checks now support a 14-day interval, a read-only preview, a tag-specific critical exception and continuation of busy rollouts. Acceptance verifies the executable serving the control connection. The release probes now distinguish a paired result from a real background session when a loaded host takes longer than the initial yield to start a shell.
+
+The 68 unit tests passed on macOS and two Linux hosts. Isolated checks with the installed 0.178.0 packages covered native wake, restart, duplicate suppression, account switching, side chats, writer ownership, queue contents and rollback. A source-only trial on 0.179.0 preserved both adjacent thread methods. The next release still requires its own builds and runtime probes.
+
 ## 2026-12-18 · Honor the original review time across sleep
 
 A live macOS wait kept running past the deadline in its recovery journal after a laptop slept. The process now shares that absolute deadline with recovery and retains its monotonic limit if the wall clock moves backwards. The tests simulate suspend between checks, suspend before the first CI poll, and a backward clock adjustment. The durable case checks one final receipt under the original watch ID. Processes already running keep their previous implementation until they finish.

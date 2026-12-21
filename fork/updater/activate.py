@@ -7,6 +7,8 @@ import json
 import os
 import plistlib
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -95,6 +97,28 @@ def can_restore():
         return False
 
 
+def serving_executable(sock):
+    """Verify the owner of the actual RPC connection, independently of PID files."""
+    if sys.platform == "linux":
+        pid, uid, _ = struct.unpack(
+            "iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        if pid <= 0 or uid != os.getuid():
+            raise RuntimeError("Unexpected control socket owner")
+        return Path("/proc") / str(pid) / "exe"
+    if sys.platform == "darwin":
+        import ctypes
+
+        # Darwin sys/un.h defines SOL_LOCAL = 0 and LOCAL_PEERPID = 2.
+        pid = sock.getsockopt(0, 2)
+        path = ctypes.create_string_buffer(4096)
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        if pid <= 0 or lib.proc_pidpath(pid, path, len(path)) <= 0:
+            raise RuntimeError("Cannot verify control socket owner")
+        return Path(os.fsdecode(path.value))
+    raise RuntimeError("Unsupported daemon platform")
+
+
 def healthy(version, sha):
     info = daemon(CURRENT, "version")
     if (
@@ -104,6 +128,8 @@ def healthy(version, sha):
     ):
         raise RuntimeError("Managed version or digest mismatch")
     with reader.connect("local") as c:
+        if not serving_executable(c.ws.socket).samefile(CURRENT / "bin/codex"):
+            raise RuntimeError("Serving process differs from the managed package")
         c.ask("thread/list", currentAccountOnly=True, limit=1)
         c.ask("threadSection/list", limit=1)
 
